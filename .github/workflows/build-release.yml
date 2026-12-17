@@ -1,0 +1,46 @@
+name: Build & Release LuciaFaceSculpt
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            echo "tag=$env:GITHUB_REF_NAME" >> $env:GITHUB_OUTPUT
+          } else {
+            echo "tag=dev-$($env:GITHUB_SHA.Substring(0,7))" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Build DLL & Package ZIP
+        shell: pwsh
+        run: .\build.ps1 -Version "${{ steps.ver.outputs.tag }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuciaFaceSculpt-${{ steps.ver.outputs.tag }}
+          path: dist/LuciaFaceSculpt-${{ steps.ver.outputs.tag }}.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/LuciaFaceSculpt-${{ steps.ver.outputs.tag }}.zip
+            dist/LuciaFaceSculpt.dll
+          generate_release_notes: true

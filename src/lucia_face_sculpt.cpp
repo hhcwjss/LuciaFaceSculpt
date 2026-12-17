@@ -1,0 +1,2077 @@
+// LuciaFaceSculpt.dll v6 - Standalone Full 3D Face Sculpting Studio for VODKA (no VISE)
+// - Toggle overlay: F6 (keyboard) or RB + D-Pad Down (Xbox/XInput gamepad).
+// - Blocks gamepad buttons/D-pad/left-stick from leaking into the game while overlay is open
+//   (via MinHook on XInputGetState; keeps right stick free so you can rotate camera!).
+// - Full 2D grid gamepad navigation across the entire UI (Language, Presets, Tabs, Sliders, Slots, Save/Rescan):
+//   * Up/Down moves between rows; Left/Right moves between buttons (or adjusts slider when on a slider row).
+//   * A confirms the focused button; X resets the focused slider to 0; LB/RB quick-switches tabs.
+// Target: GTA VI Xbox Series build 1.0.2.1 (SizeOfImage = 184995840, TimeDateStamp = 0x6AF783D4)
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <xinput.h>
+
+#include <MinHook.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---- Constants (GTA VI 1.0.2.1) ----------------------------------------------------------------
+
+constexpr uint32_t kTargetImageSize = 184995840u;
+constexpr uint32_t kTargetTimestamp = 0x6AF783D4u;
+constexpr uint32_t kRvaProbeExec            = 0x03E8DD30u;
+constexpr uint32_t kRvaPadGetControlNormal  = 0x04BCA980u;
+constexpr uint32_t kRvaPadGetControlValue   = 0x04BCAA40u;
+constexpr uint32_t kRvaPadIsJustPressed     = 0x04BCF540u;
+constexpr uint32_t kRvaPadIsJustReleased    = 0x04BCF5A0u;
+constexpr uint32_t kRvaPadIsPressed         = 0x04BCF600u;
+
+struct NativeCallContext {
+    uint64_t* args;
+    uint64_t* result;
+    int32_t arg_count;
+    int32_t reserved;
+};
+using NativeHandler = void (*)(NativeCallContext*);
+
+constexpr uint64_t kFmSigL0         = 0x03d6c42600004042ull;
+constexpr uint64_t kLuciaNrm1       = 0x801281ed23f92389ull;
+constexpr uint64_t kLuciaNrm2       = 0x801281edbef24a2bull;
+
+constexpr uintptr_t kRvaFill0       = 0x9B1CC0u;
+constexpr uintptr_t kRvaWinA        = 0x9E1DAC0u;
+constexpr uintptr_t kRvaWinSize     = 0x9E1DAC8u;
+constexpr uintptr_t kRvaWinB        = 0x9E1DAD0u;
+
+// ---- Categories & 29 Bilingual Sliders ---------------------------------------------------------
+
+enum TabId {
+    TAB_CHEEK = 0,
+    TAB_NOSE,
+    TAB_LIPS,
+    TAB_JAW,
+    TAB_BROW,
+    TAB_COUNT
+};
+
+constexpr const wchar_t* kTabNamesZh[TAB_COUNT] = {
+    L"脸颊颧骨", L"鼻子精修", L"嘴唇嘴型", L"下颌下巴", L"眉眼额头"
+};
+constexpr const wchar_t* kTabNamesEn[TAB_COUNT] = {
+    L"Cheeks", L"Nose", L"Lips", L"Jaw & Chin", L"Brow & Eye"
+};
+
+enum SliderId {
+    SL_CHEEK_S = 0,
+    SL_NASO_FILL,
+    SL_APPLE_CHEEK,
+    SL_CHEEK_O,
+    SL_CHEEK_U,
+
+    SL_NOSE_TIP_S,
+    SL_NOSE_W,
+    SL_NOSE_L,
+    SL_NOSE_U,
+    SL_NOSE_B,
+    SL_NOSE_BW,
+
+    SL_MOUTH_F,
+    SL_LIP_F,
+    SL_LIP_UP,
+    SL_LIP_LO,
+    SL_MOUTH_W,
+    SL_MOUTH_SMILE,
+
+    SL_FACE_SLIM,
+    SL_JAW_W,
+    SL_JAW_S,
+    SL_JAW_U,
+    SL_CHIN_F,
+    SL_CHIN_W,
+    SL_CHIN_U,
+
+    SL_FOREHEAD_F,
+    SL_BROW_F,
+    SL_BROW_U,
+    SL_EYE_TILT,
+    SL_TEMPLE_F,
+    SL_COUNT
+};
+
+struct SliderDef {
+    int tab;
+    const char* key;
+    const wchar_t* label_zh;
+    const wchar_t* label_en;
+    float lo;
+    float hi;
+    bool is_mm;
+};
+
+constexpr SliderDef kSliders[SL_COUNT] = {
+    {TAB_CHEEK, "cheek_s",     L"脸颊丰满度 (抗瘦凹陷)",   L"Cheek Fullness",         -0.30f,  0.45f, false},
+    {TAB_CHEEK, "naso_fill",   L"鼻唇沟 / 嘴角两侧饱满",   L"Nasolabial Fill",        -0.20f,  0.40f, false},
+    {TAB_CHEEK, "apple_cheek", L"苹果肌饱满度",            L"Apple Cheeks",           -0.25f,  0.40f, false},
+    {TAB_CHEEK, "cheek_o",     L"颧骨外扩 / 内收",         L"Cheekbones Out / In",    -0.010f, 0.010f, true},
+    {TAB_CHEEK, "cheek_u",     L"颧骨高度",                L"Cheekbone Height",       -0.006f, 0.006f, true},
+
+    {TAB_NOSE,  "nose_tip_s",  L"鼻头大小 (3D 整体缩放)",  L"Nose Tip Size (3D)",     -0.35f,  0.30f, false},
+    {TAB_NOSE,  "nose_w",      L"鼻翼宽度 (鼻侧缩窄)",     L"Nostril Width",          -0.35f,  0.30f, false},
+    {TAB_NOSE,  "nose_l",      L"鼻长 / 鼻头前翘",         L"Nose Length",            -0.008f, 0.006f, true},
+    {TAB_NOSE,  "nose_u",      L"鼻尖高度 (上翘 / 下垂)",  L"Nose Tip Height",        -0.006f, 0.006f, true},
+    {TAB_NOSE,  "nose_b",      L"鼻梁 / 山根挺度",         L"Nose Bridge Height",     -0.006f, 0.008f, true},
+    {TAB_NOSE,  "nose_bw",     L"鼻梁粗细",                L"Nose Bridge Width",      -0.30f,  0.30f, false},
+
+    {TAB_LIPS,  "mouth_f",     L"嘴部前突 / 内收 (收嘴突)", L"Mouth Forward / Back",  -0.010f, 0.008f, true},
+    {TAB_LIPS,  "lip_f",       L"嘴唇整体厚薄",            L"Lip Fullness",           -0.35f,  0.30f, false},
+    {TAB_LIPS,  "lip_up",      L"上唇厚薄",                L"Upper Lip Fullness",     -0.35f,  0.30f, false},
+    {TAB_LIPS,  "lip_lo",      L"下唇厚薄",                L"Lower Lip Fullness",     -0.35f,  0.30f, false},
+    {TAB_LIPS,  "mouth_w",     L"嘴巴宽度",                L"Mouth Width",            -0.25f,  0.25f, false},
+    {TAB_LIPS,  "mouth_smile", L"嘴角微笑上扬",            L"Mouth Corner Smile",     -0.005f, 0.007f, true},
+
+    {TAB_JAW,   "face_slim",   L"整体脸型宽窄 (瓜子脸)",   L"Face Slim / Wide",       -0.12f,  0.12f, false},
+    {TAB_JAW,   "jaw_w",       L"下颌宽度 (收方腮)",       L"Jaw Width",              -0.012f, 0.012f, true},
+    {TAB_JAW,   "jaw_s",       L"下颌大小",                L"Jaw Size",               -0.12f,  0.12f, false},
+    {TAB_JAW,   "jaw_u",       L"下颌长度",                L"Jaw Length",             -0.008f, 0.008f, true},
+    {TAB_JAW,   "chin_f",      L"下巴前后 (微翘 / 内收)",  L"Chin Forward / Back",    -0.010f, 0.010f, true},
+    {TAB_JAW,   "chin_w",      L"下巴宽度 (变尖 / 变圆)",  L"Chin Width",             -0.35f,  0.30f, false},
+    {TAB_JAW,   "chin_u",      L"下巴高度",                L"Chin Height",            -0.008f, 0.008f, true},
+
+    {TAB_BROW,  "forehead_f",  L"额头饱满度",              L"Forehead Fullness",      -0.006f, 0.008f, true},
+    {TAB_BROW,  "brow_f",      L"眉骨立体度",              L"Brow Ridge Depth",       -0.005f, 0.007f, true},
+    {TAB_BROW,  "brow_u",      L"眉弓高度",                L"Brow Height",            -0.005f, 0.006f, true},
+    {TAB_BROW,  "eye_tilt",    L"眼尾 / 眉尾上扬",         L"Outer Eye Tilt",         -0.004f, 0.005f, true},
+    {TAB_BROW,  "temple_f",    L"太阳穴饱满度",            L"Temple Fullness",        -0.006f, 0.008f, true},
+};
+
+// ---- Logging & Paths ---------------------------------------------------------------------------
+
+std::mutex g_log_mutex;
+FILE* g_log_file = nullptr;
+wchar_t g_ini_path[MAX_PATH]{};
+
+void init_paths(HMODULE self)
+{
+    wchar_t base[MAX_PATH]{};
+    GetModuleFileNameW(self, base, MAX_PATH);
+    wchar_t log_path[MAX_PATH]{};
+    wcscpy(log_path, base);
+    wcscpy(g_ini_path, base);
+    if (wchar_t* dot = wcsrchr(log_path, L'.')) wcscpy(dot, L".log");
+    else wcscat(log_path, L".log");
+    if (wchar_t* dot = wcsrchr(g_ini_path, L'.')) wcscpy(dot, L".ini");
+    else wcscat(g_ini_path, L".ini");
+    g_log_file = _wfopen(log_path, L"w");
+}
+
+void logf(const char* fmt, ...)
+{
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (!g_log_file) return;
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    std::fprintf(g_log_file, "[%02u:%02u:%02u.%03u] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(g_log_file, fmt, ap);
+    va_end(ap);
+    std::fprintf(g_log_file, "\n");
+    std::fflush(g_log_file);
+}
+
+// ---- Multi-Layer Input Blocker (XInput + XInputEx + RawInput HID + GTA VI PAD natives) ---------
+
+using XInputGetStateFn = DWORD (WINAPI*)(DWORD, XINPUT_STATE*);
+using GetRawInputDataFn = UINT (WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+
+XInputGetStateFn  g_orig_xinput14   = nullptr;
+XInputGetStateFn  g_orig_xinput14ex = nullptr;
+XInputGetStateFn  g_orig_xinput13   = nullptr;
+XInputGetStateFn  g_orig_xinput910  = nullptr;
+GetRawInputDataFn g_orig_raw_input  = nullptr;
+
+NativeHandler g_orig_pad_pressed       = nullptr;
+NativeHandler g_orig_pad_just_pressed  = nullptr;
+NativeHandler g_orig_pad_just_released = nullptr;
+NativeHandler g_orig_pad_normal        = nullptr;
+NativeHandler g_orig_pad_value         = nullptr;
+
+std::atomic<bool> g_panel_open{false};
+std::atomic<uint64_t> g_suppress_game_until_ms{0};
+
+void sanitize_for_game(XINPUT_STATE* st)
+{
+    if (!st) return;
+    st->Gamepad.wButtons = 0;
+    st->Gamepad.bLeftTrigger = 0;
+    st->Gamepad.bRightTrigger = 0;
+    st->Gamepad.sThumbLX = 0;
+    st->Gamepad.sThumbLY = 0;
+}
+
+bool should_block_game_pad()
+{
+    return g_panel_open.load(std::memory_order_relaxed) ||
+           GetTickCount64() < g_suppress_game_until_ms.load(std::memory_order_relaxed);
+}
+
+DWORD WINAPI detour_xinput14(DWORD idx, XINPUT_STATE* st)
+{
+    const DWORD r = g_orig_xinput14(idx, st);
+    if (r == ERROR_SUCCESS && should_block_game_pad())
+        sanitize_for_game(st);
+    return r;
+}
+
+DWORD WINAPI detour_xinput14ex(DWORD idx, XINPUT_STATE* st)
+{
+    const DWORD r = g_orig_xinput14ex(idx, st);
+    if (r == ERROR_SUCCESS && should_block_game_pad())
+        sanitize_for_game(st);
+    return r;
+}
+
+DWORD WINAPI detour_xinput13(DWORD idx, XINPUT_STATE* st)
+{
+    const DWORD r = g_orig_xinput13(idx, st);
+    if (r == ERROR_SUCCESS && should_block_game_pad())
+        sanitize_for_game(st);
+    return r;
+}
+
+DWORD WINAPI detour_xinput910(DWORD idx, XINPUT_STATE* st)
+{
+    const DWORD r = g_orig_xinput910(idx, st);
+    if (r == ERROR_SUCCESS && should_block_game_pad())
+        sanitize_for_game(st);
+    return r;
+}
+
+UINT WINAPI detour_raw_input(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader)
+{
+    const UINT r = g_orig_raw_input(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    if (r != static_cast<UINT>(-1) && pData && uiCommand == RID_INPUT && should_block_game_pad()) {
+        auto* raw = reinterpret_cast<RAWINPUT*>(pData);
+        if (raw->header.dwType == RIM_TYPEHID) {
+            return 0;
+        }
+    }
+    return r;
+}
+
+void detour_pad_bool(NativeCallContext* c, NativeHandler orig)
+{
+    if (should_block_game_pad()) {
+        if (c && c->result) c->result[0] = 0;
+        return;
+    }
+    orig(c);
+}
+
+void detour_pad_pressed(NativeCallContext* c)       { detour_pad_bool(c, g_orig_pad_pressed); }
+void detour_pad_just_pressed(NativeCallContext* c)  { detour_pad_bool(c, g_orig_pad_just_pressed); }
+void detour_pad_just_released(NativeCallContext* c) { detour_pad_bool(c, g_orig_pad_just_released); }
+
+void detour_pad_normal(NativeCallContext* c)
+{
+    if (should_block_game_pad()) {
+        if (c && c->result) c->result[0] = 0; // 0.0f
+        return;
+    }
+    g_orig_pad_normal(c);
+}
+
+void detour_pad_value(NativeCallContext* c)
+{
+    if (should_block_game_pad()) {
+        if (c && c->result) c->result[0] = 127; // neutral axis
+        return;
+    }
+    g_orig_pad_value(c);
+}
+
+DWORD read_raw_xinput(XINPUT_STATE* st)
+{
+    if (g_orig_xinput14) return g_orig_xinput14(0, st);
+    if (g_orig_xinput14ex) return g_orig_xinput14ex(0, st);
+    if (g_orig_xinput13) return g_orig_xinput13(0, st);
+    if (g_orig_xinput910) return g_orig_xinput910(0, st);
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+void install_xinput_hooks()
+{
+    MH_STATUS init_st = MH_Initialize();
+    if (init_st != MH_OK && init_st != MH_ERROR_ALREADY_INITIALIZED) {
+        logf("WARN: MH_Initialize failed (%s)", MH_StatusToString(init_st));
+        return;
+    }
+
+    auto hook_proc = [](HMODULE m, const char* name_or_ord, const char* log_name, void* detour, void** orig) {
+        if (!m) return;
+        FARPROC fp = GetProcAddress(m, name_or_ord);
+        if (!fp) return;
+        void* tr = nullptr;
+        MH_STATUS st = MH_CreateHook(reinterpret_cast<void*>(fp), detour, &tr);
+        if (st == MH_OK) st = MH_EnableHook(reinterpret_cast<void*>(fp));
+        if (st == MH_OK && tr) {
+            *orig = tr;
+            logf("Hooked %s", log_name);
+        }
+    };
+
+    HMODULE x14 = GetModuleHandleW(L"xinput1_4.dll");
+    if (!x14) x14 = LoadLibraryW(L"xinput1_4.dll");
+    hook_proc(x14, "XInputGetState", "xinput1_4!XInputGetState",
+              reinterpret_cast<void*>(&detour_xinput14), reinterpret_cast<void**>(&g_orig_xinput14));
+    hook_proc(x14, MAKEINTRESOURCEA(100), "xinput1_4!XInputGetStateEx(#100)",
+              reinterpret_cast<void*>(&detour_xinput14ex), reinterpret_cast<void**>(&g_orig_xinput14ex));
+
+    hook_proc(GetModuleHandleW(L"xinput1_3.dll"), "XInputGetState", "xinput1_3!XInputGetState",
+              reinterpret_cast<void*>(&detour_xinput13), reinterpret_cast<void**>(&g_orig_xinput13));
+    hook_proc(GetModuleHandleW(L"xinput9_1_0.dll"), "XInputGetState", "xinput9_1_0!XInputGetState",
+              reinterpret_cast<void*>(&detour_xinput910), reinterpret_cast<void**>(&g_orig_xinput910));
+
+    hook_proc(GetModuleHandleW(L"user32.dll"), "GetRawInputData", "user32!GetRawInputData",
+              reinterpret_cast<void*>(&detour_raw_input), reinterpret_cast<void**>(&g_orig_raw_input));
+}
+
+void install_pad_native_hooks(uintptr_t base)
+{
+    auto hook_rva = [&](uint32_t rva, const char* name, void* detour, NativeHandler* orig) {
+        void* target = reinterpret_cast<void*>(base + rva);
+        void* tr = nullptr;
+        MH_STATUS st = MH_CreateHook(target, detour, &tr);
+        if (st == MH_OK) st = MH_EnableHook(target);
+        if (st == MH_OK && tr) {
+            *orig = reinterpret_cast<NativeHandler>(tr);
+            logf("Hooked %s (0x%08X)", name, rva);
+        }
+    };
+    hook_rva(kRvaPadIsPressed,        "PAD::IS_CONTROL_PRESSED",       reinterpret_cast<void*>(&detour_pad_pressed),       &g_orig_pad_pressed);
+    hook_rva(kRvaPadIsJustPressed,    "PAD::IS_CONTROL_JUST_PRESSED",  reinterpret_cast<void*>(&detour_pad_just_pressed),  &g_orig_pad_just_pressed);
+    hook_rva(kRvaPadIsJustReleased,   "PAD::IS_CONTROL_JUST_RELEASED", reinterpret_cast<void*>(&detour_pad_just_released), &g_orig_pad_just_released);
+    hook_rva(kRvaPadGetControlNormal, "PAD::GET_CONTROL_NORMAL",       reinterpret_cast<void*>(&detour_pad_normal),        &g_orig_pad_normal);
+    hook_rva(kRvaPadGetControlValue,  "PAD::GET_CONTROL_VALUE",        reinterpret_cast<void*>(&detour_pad_value),         &g_orig_pad_value);
+}
+
+// ---- Safe Memory Helpers -----------------------------------------------------------------------
+
+bool safe_read(uintptr_t addr, void* dst, size_t n)
+{
+    if (addr < 0x10000 || n == 0) return false;
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(addr), dst, n, &got) && got == n;
+}
+
+bool safe_write(uintptr_t addr, const void* src, size_t n)
+{
+    if (addr < 0x10000 || n == 0) return false;
+    SIZE_T put = 0;
+    return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr), src, n, &put) && put == n;
+}
+
+uintptr_t find_game_image()
+{
+    MEMORY_BASIC_INFORMATION mbi{};
+    uintptr_t addr = 0x10000;
+    constexpr uintptr_t max_addr = 0x00007FFFFFFFFFFFull;
+    while (addr < max_addr && VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi))) {
+        const uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (mbi.State == MEM_COMMIT &&
+            !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+            (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)) &&
+            mbi.RegionSize >= 0x1000) {
+            uint8_t hdr[0x400]{};
+            if (safe_read(reinterpret_cast<uintptr_t>(mbi.BaseAddress), hdr, sizeof(hdr))) {
+                if (hdr[0] == 'M' && hdr[1] == 'Z') {
+                    const uint32_t pe_off = *reinterpret_cast<const uint32_t*>(hdr + 0x3C);
+                    if (pe_off >= 0x40 && pe_off + 0x100 <= sizeof(hdr) &&
+                        std::memcmp(hdr + pe_off, "PE\0\0", 4) == 0) {
+                        const uint32_t ts = *reinterpret_cast<const uint32_t*>(hdr + pe_off + 8);
+                        const uint32_t img_size = *reinterpret_cast<const uint32_t*>(hdr + pe_off + 0x50);
+                        if (ts == kTargetTimestamp && img_size == kTargetImageSize) {
+                            const uintptr_t cand = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+                            MEMORY_BASIC_INFORMATION cmbi{};
+                            if (VirtualQuery(reinterpret_cast<void*>(cand + kRvaProbeExec), &cmbi, sizeof(cmbi)) &&
+                                cmbi.State == MEM_COMMIT &&
+                                (cmbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                                                 PAGE_EXECUTE_WRITECOPY))) {
+                                return cand;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (next <= addr) break;
+        addr = next;
+    }
+    return 0;
+}
+
+// ---- VODKA / Larp GPU Vertex Refresh -----------------------------------------------------------
+
+uintptr_t g_game_base = 0;
+
+namespace gpu_refresh {
+
+using RefreshApi = uint32_t(__stdcall*)(size_t, size_t);
+using ContractApi = uint32_t(__stdcall*)();
+using FilledFn = void(__fastcall*)(const void*, uint64_t, uint64_t);
+using NoteFn = void(__fastcall*)(const void*);
+using PiecesFn = void(__fastcall*)(uintptr_t, size_t);
+
+struct MlWindows {
+    uint64_t cpu, size, gpu;
+};
+
+constexpr uint16_t any = 256;
+
+static constexpr uint16_t kVertexCopy[] = {
+    0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8D, 0x6C, 0x24, 0x40, 0x48, 0xC7, 0x45, 0xF8,
+    0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xCF, 0x48, 0x8B, 0x05, any, any, any, any, 0xFF, 0xD0,
+    0x48, 0x89, 0xC6, 0x48, 0x8B, 0x47, 0x20, 0x48, 0x85, 0xC0, 0x74, 0x22, 0x48, 0x8B, 0x40, 0x20,
+    0x48, 0x85, 0xC0, 0x74, 0x19, 0x8B, 0x48, 0x08, 0x44, 0x0F, 0xB7, 0x40, 0x0C, 0x41, 0x81, 0xE0,
+    0xFF, 0x0F, 0x00, 0x00, 0x4C, 0x0F, 0xAF, 0xC1, 0x48, 0x8B, 0x50, 0x18, 0xEB, 0x05, 0x45, 0x31,
+    0xC0, 0x31, 0xD2, 0x48, 0x8B, 0x05, any, any, any, any, 0x48, 0x8B, 0x00, 0x48, 0x8B, 0x0D,
+    any, any, any, any, 0x48, 0x8B, 0x09, 0x4C, 0x8B, 0x0D, any, any, any, any, 0x4D, 0x8B,
+    0x09, 0x48, 0x89, 0x45, 0xE0, 0x48, 0x89, 0x4D, 0xE8, 0x4C, 0x89, 0x4D, 0xF0, 0x48, 0x8D, 0x4D,
+    0xE0, 0xE8, any, any, any, any, 0x90, 0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x40, 0x5F, 0x5E,
+    0x5D, 0xC3
+};
+static constexpr uint16_t kUpdate[] = {
+    0x55, 0x56, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00,
+    0x00, 0x00, 0x48, 0xC7, 0x45, 0x38, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x85, 0xD2, 0x0F, 0x84, 0xB9,
+    0x01, 0x00, 0x00, 0x4C, 0x89, 0xC6, 0x4D, 0x85, 0xC0, 0x0F, 0x84, 0xAD, 0x01, 0x00, 0x00, 0x48,
+    0x89, 0xD7, 0xE8, any, any, any, any, 0x48, 0x8B, 0x05, any, any, any, any, 0x48, 0x85,
+    0xC0, 0x0F, 0x84, 0x95, 0x01, 0x00, 0x00, 0xB1, 0x01, 0x31, 0xC0, 0xF0, 0x0F, 0xB0, 0x0D, any,
+    any, any, any, 0x0F, 0x85, 0x29, 0x01, 0x00, 0x00
+};
+static constexpr uint16_t kUpdateWithRbx[] = {
+    0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xB8, 0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80,
+    0x00, 0x00, 0x00, 0x48, 0xC7, 0x45, 0x30, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x85, 0xD2, 0x0F, 0x84,
+    0xD9, 0x01, 0x00, 0x00, 0x4C, 0x89, 0xC6, 0x4D, 0x85, 0xC0, 0x0F, 0x84, 0xCD, 0x01, 0x00, 0x00,
+    0x48, 0x89, 0xD7, 0xE8, any, any, any, any, 0x48, 0x8B, 0x05, any, any, any, any, 0x48,
+    0x85, 0xC0, 0x0F, 0x84, 0xB5, 0x01, 0x00, 0x00, 0xB1, 0x01, 0x31, 0xC0, 0xF0, 0x0F, 0xB0, 0x0D,
+    any, any, any, any, 0x0F, 0x85, 0x49, 0x01, 0x00, 0x00
+};
+static constexpr uint16_t kUpdateWithR15[] = {
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98,
+    0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00, 0x48, 0xC7, 0x45, 0x10, 0xFE,
+    0xFF, 0xFF, 0xFF, 0x48, 0x85, 0xD2, 0x0F, 0x84, 0x7F, 0x04, 0x00, 0x00, 0x4C, 0x89, 0xC6, 0x4D,
+    0x85, 0xC0, 0x0F, 0x84, 0x73, 0x04, 0x00, 0x00, 0x49, 0x89, 0xD7, 0xE8, any, any, any, any,
+    0x48, 0x8B, 0x05, any, any, any, any, 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x5B, 0x04, 0x00, 0x00,
+    0xB1, 0x01, 0x31, 0xC0, 0xF0, 0x0F, 0xB0, 0x0D, any, any, any, any, 0x0F, 0x85, 0xEC, 0x03,
+    0x00, 0x00
+};
+static constexpr uint16_t kUpdateVodkaCur[] = {
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xB8,
+    0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00, 0x48, 0xC7, 0x45, 0x30, 0xFE,
+    0xFF, 0xFF, 0xFF, 0x48, 0x89, 0x55, 0x20, 0x48, 0x85, 0xD2, 0x0F, 0x84, any, any, 0x00, 0x00,
+    0x4C, 0x89, 0xC6, 0x4D, 0x85, 0xC0, 0x0F, 0x84, any, any, 0x00, 0x00, 0xE8, any, any, any,
+    any, 0x48, 0x8B, 0x05, any, any, any, any, 0x48, 0x85, 0xC0, 0x0F, 0x84, any, any, 0x00, 0x00
+};
+static constexpr uint16_t kSplitCopy[] = {
+    0x55, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x48, 0x8D, 0x6C, 0x24, 0x40, 0x48, 0xC7, 0x45,
+    0x00, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xCF, 0x48, 0x8B, 0x05, any, any, any, any, 0xFF,
+    0xD0, 0x48, 0x89, 0xC6, 0x48, 0x8B, 0x47, 0x20, 0x48, 0x85, 0xC0, 0x74, 0x20, 0x48, 0x8B, 0x40,
+    0x20, 0x48, 0x85, 0xC0, 0x74, 0x17, 0x8B, 0x48, 0x08, 0x0F, 0xB7, 0x78, 0x0C, 0x81, 0xE7, 0xFF,
+    0x0F, 0x00, 0x00, 0x48, 0x0F, 0xAF, 0xF9, 0x48, 0x8B, 0x58, 0x18, 0xEB, 0x04, 0x31, 0xFF, 0x31,
+    0xDB, 0x48, 0x8B, 0x05, any, any, any, any, 0x48, 0x8B, 0x00, 0x48, 0x8B, 0x0D, any, any,
+    any, any, 0x48, 0x8B, 0x09, 0x48, 0x8B, 0x15, any, any, any, any, 0x48, 0x8B, 0x12, 0x48,
+    0x89, 0x45, 0xE8, 0x48, 0x89, 0x4D, 0xF0, 0x48, 0x89, 0x55, 0xF8, 0x48, 0x85, 0xFF, 0x74, 0x1B,
+    0x48, 0x85, 0xDB, 0x74, 0x16, 0x48, 0x8D, 0x4D, 0xE8, 0xE8, any, any, any, any, 0x90, 0x48,
+    0x89, 0xD9, 0x48, 0x89, 0xFA, 0xE8, any, any, any, any, 0x90, 0x48, 0x89, 0xF0, 0x48, 0x83,
+    0xC4, 0x48, 0x5B, 0x5F, 0x5E, 0x5D, 0xC3
+};
+static constexpr uint16_t kNoteWindows[] = {
+    0x56, 0x48, 0x81, 0xEC, 0x10, 0x01, 0x00, 0x00, 0x4C, 0x8B, 0x05, any, any, any, any, 0x48,
+    0x8B, 0x11, 0x48, 0x8B, 0x41, 0x08, 0x49, 0x39, 0xC0, 0x75, 0x1D, 0x4C, 0x8B, 0x05, any, any,
+    any, any, 0x49, 0x39, 0xD0, 0x75, 0x11, 0x4C, 0x8B, 0x05, any, any, any, any, 0x4C, 0x3B,
+    0x41, 0x10, 0x0F, 0x84, 0xB3, 0x01, 0x00, 0x00
+};
+static constexpr uint16_t kUpdatePieces[] = {
+    0x55, 0x56, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00,
+    0x00, 0x00, 0x48, 0xC7, 0x45, 0x38, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x8B, 0x05, any, any, any,
+    any, 0x48, 0x85, 0xD2, 0x0F, 0x84, 0xC2, 0x01, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x0F, 0x84, 0xB9,
+    0x01, 0x00, 0x00, 0x41, 0xB0, 0x01, 0x31, 0xC0, 0xF0, 0x44, 0x0F, 0xB0, 0x05, any, any, any,
+    any, 0x0F, 0x85, 0x2F, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x05, any, any, any, any, 0x48, 0xD1,
+    0xE0, 0x48, 0x85, 0xC0, 0x0F, 0x85, 0x4A, 0x01, 0x00, 0x00, 0x31, 0xC0, 0x44, 0x0F, 0xB6, 0x05,
+    any, any, any, any, 0x48, 0x83, 0x3D, any, any, any, any, 0xFF, 0x0F, 0x84, 0x5B, 0x01,
+    0x00, 0x00, 0x89, 0x45, 0x30, 0x48, 0x01, 0xCA, 0x48, 0x89, 0x4D, 0x20, 0x48, 0x89, 0x55, 0x18
+};
+
+template<size_t N>
+bool matches(const uint8_t* code, const uint16_t (&pat)[N])
+{
+    for (size_t i = 0; i < N; ++i)
+        if (pat[i] != any && pat[i] != code[i]) return false;
+    return true;
+}
+
+uintptr_t rel_target(uintptr_t src, const uint8_t* bytes, size_t off)
+{
+    int32_t rel = 0;
+    std::memcpy(&rel, bytes + off, sizeof(rel));
+    return src + off + 4 + static_cast<int64_t>(rel);
+}
+
+bool in_host_module(uintptr_t a, size_t n, bool want_exec)
+{
+    MEMORY_BASIC_INFORMATION m{};
+    if (!VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m)) ||
+        m.AllocationBase != GetModuleHandleW(nullptr) ||
+        m.State != MEM_COMMIT || m.Type != MEM_IMAGE ||
+        (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+        return false;
+    }
+    const DWORD acc = m.Protect & 0xFF;
+    const bool exec = acc == PAGE_EXECUTE || acc == PAGE_EXECUTE_READ ||
+                      acc == PAGE_EXECUTE_WRITECOPY || acc == PAGE_EXECUTE_READWRITE;
+    return exec == want_exec && n <= m.RegionSize &&
+           (a - reinterpret_cast<uintptr_t>(m.BaseAddress)) <= m.RegionSize - n;
+}
+
+template<size_t N>
+bool matches_update(uintptr_t addr, const uint16_t (&pat)[N])
+{
+    uint8_t code[N]{};
+    return in_host_module(addr, N, true) && safe_read(addr, code, N) && matches(code, pat);
+}
+
+RefreshApi g_api = nullptr;
+bool g_checked_api = false;
+int g_direct_state = 0;
+uintptr_t g_filled_fn = 0;
+uintptr_t g_note_fn = 0;
+uint64_t g_retry_after_ms = 0;
+bool g_ready = false;
+
+bool init_direct()
+{
+    if (g_direct_state != 0) return g_direct_state > 0;
+    const uint64_t now = GetTickCount64();
+    if (now < g_retry_after_ms) return false;
+
+    auto later = [&]() { g_direct_state = 0; g_retry_after_ms = now + 2000ull; return false; };
+    auto fail = [&](const char* why) { g_direct_state = -1; logf("GPU refresh unavailable: %s", why); return false; };
+
+    if (!g_game_base) return later();
+    uint8_t j[5]{}, r[14]{};
+    if (!safe_read(g_game_base + kRvaFill0, j, sizeof(j)) || j[0] != 0xE9) return later();
+
+    int32_t rel = 0;
+    std::memcpy(&rel, j + 1, 4);
+    const uintptr_t to = g_game_base + kRvaFill0 + 5 + static_cast<int64_t>(rel);
+    uintptr_t hook = to;
+    if (!in_host_module(hook, std::size(kVertexCopy), true)) {
+        if (!safe_read(to, r, sizeof(r)) || r[0] != 0xFF || r[1] != 0x25 || r[2] || r[3] || r[4] || r[5])
+            return later();
+        std::memcpy(&hook, r + 6, 8);
+    }
+
+    uint8_t v[std::size(kSplitCopy)]{};
+    const bool combined = in_host_module(hook, std::size(kVertexCopy), true) &&
+                          safe_read(hook, v, std::size(kVertexCopy)) && matches(v, kVertexCopy);
+    if (!combined && (!in_host_module(hook, sizeof(v), true) || !safe_read(hook, v, sizeof(v)) || !matches(v, kSplitCopy)))
+        return fail("vertex callback mismatch");
+
+    const size_t first = combined ? 0x56 : 0x54;
+    const uintptr_t globals = rel_target(hook, v, first);
+    if (!in_host_module(globals, 24, false) ||
+        rel_target(hook, v, first + 10) != globals + 8 ||
+        rel_target(hook, v, first + 20) != globals + 16)
+        return fail("window layout mismatch");
+
+    const uintptr_t filled = rel_target(hook, v, combined ? 0x82 : 0x96);
+    uintptr_t note = 0;
+    if (combined) {
+        if (!matches_update(filled, kUpdate) && !matches_update(filled, kUpdateWithRbx) &&
+            !matches_update(filled, kUpdateWithR15) && !matches_update(filled, kUpdateVodkaCur))
+            return fail("update signature mismatch");
+    } else {
+        note = rel_target(hook, v, 0x8a);
+        if (!matches_update(note, kNoteWindows) || !matches_update(filled, kUpdatePieces))
+            return fail("split update mismatch");
+    }
+
+    uint64_t wg[3]{};
+    if (!safe_read(globals, wg, sizeof(wg)) ||
+        wg[0] != g_game_base + kRvaWinA || wg[1] != g_game_base + kRvaWinSize || wg[2] != g_game_base + kRvaWinB)
+        return later();
+
+    g_note_fn = note;
+    g_filled_fn = filled;
+    g_direct_state = 1;
+    g_ready = true;
+    logf("GPU refresh ready! filled=0x%016llX note=0x%016llX",
+         static_cast<unsigned long long>(filled), static_cast<unsigned long long>(note));
+    return true;
+}
+
+bool refresh_range(uintptr_t mem, size_t len)
+{
+    if (!mem || !len || len > (256u << 20)) return false;
+    if (!g_checked_api) {
+        g_checked_api = true;
+        HMODULE host = GetModuleHandleW(nullptr);
+        auto fn = reinterpret_cast<RefreshApi>(GetProcAddress(host, "larp_refresh"));
+        auto query = reinterpret_cast<ContractApi>(GetProcAddress(host, "larp_refresh_version"));
+        if (fn && query && query() == 1) {
+            g_api = fn;
+            g_ready = true;
+        }
+    }
+    if (g_api) return g_api(mem, len) != 0;
+    if (!init_direct()) return false;
+    MlWindows w{};
+    if (!safe_read(g_game_base + kRvaWinA, &w.cpu, 8) ||
+        !safe_read(g_game_base + kRvaWinSize, &w.size, 8) ||
+        !safe_read(g_game_base + kRvaWinB, &w.gpu, 8) || !w.size) {
+        return false;
+    }
+    if (g_note_fn) {
+        reinterpret_cast<NoteFn>(g_note_fn)(&w);
+        reinterpret_cast<PiecesFn>(g_filled_fn)(mem, len);
+    } else {
+        reinterpret_cast<FilledFn>(g_filled_fn)(&w, mem, len);
+    }
+    return true;
+}
+
+} // namespace gpu_refresh
+
+// ---- Head Mesh & 29-Slider Sculpting Math ------------------------------------------------------
+
+struct Landmarks {
+    float tipY = 0, tipZ = 0, mZ = 0, mouthZ = 0, pogZ = 0, subZ = 0;
+    float eyeZ = 0, browZ = 0, foreZ = 0, L = 0;
+    bool valid = false;
+};
+
+struct HeadMesh {
+    uintptr_t at = 0;
+    uint32_t n = 0;
+    float base[3]{};
+    float step[3]{};
+    std::vector<uint64_t> orig;
+    std::vector<uint64_t> cur;
+    std::vector<double> P;
+    Landmarks lm;
+    bool applied = false;
+};
+
+inline void fm_dec(uint64_t q, uint32_t& a, uint32_t& b, uint32_t& c)
+{
+    a = static_cast<uint32_t>((((q >> 16) & 0xFFFF) << 8) | (q & 0xFF));
+    b = static_cast<uint32_t>((((q >> 32) & 0xFFFF) << 8) | ((q >> 8) & 0xFF));
+    c = static_cast<uint32_t>(q >> 48);
+}
+
+inline uint64_t fm_enc(uint32_t a, uint32_t b, uint32_t c)
+{
+    return (uint64_t(a >> 8) << 16) | uint64_t(a & 0xFF) |
+           (uint64_t((b >> 8) & 0xFFFF) << 32) | (uint64_t(b & 0xFF) << 8) |
+           (uint64_t(c & 0xFFFF) << 48);
+}
+
+uint64_t fm_encode(const HeadMesh& h, double x, double y, double z)
+{
+    auto q = [](double v, double base, double step, double hi) {
+        const double t = std::round((v - base) / step);
+        return static_cast<uint32_t>(t < 0 ? 0 : t > hi ? hi : t);
+    };
+    return fm_enc(q(z, h.base[0], h.step[0], 16777215.0),
+                  q(y, h.base[1], h.step[1], 16777215.0),
+                  q(x, h.base[2], h.step[2], 65535.0));
+}
+
+bool parse_head_hdr(uintptr_t at, const uint8_t* b, uint32_t& out_n, float out_base[3], float out_step[3], uint64_t& out_nrm8)
+{
+    uint64_t sig = 0;
+    std::memcpy(&sig, b, 8);
+    if (sig != kFmSigL0) return false;
+    std::memcpy(out_base, b + 0x60, 12);
+    std::memcpy(out_step, b + 0x70, 12);
+    uint32_t mn = 0xFFFFFFFFu;
+    for (int s = 1; s < 23; ++s) {
+        uint32_t v = 0;
+        std::memcpy(&v, b + s * 4, 4);
+        const uint32_t off = (v >> 8) * 2;
+        if (v && s * 4 < 0x5C && off > 0x80 && off < mn) mn = off;
+    }
+    if (mn == 0xFFFFFFFFu) return false;
+    out_n = (mn - 0x80) / 8;
+    if (out_n < 1000 || out_n > 200000) return false;
+    uint32_t v2 = 0;
+    std::memcpy(&v2, b + 8, 4);
+    const uint32_t noff = (v2 >> 8) * 2;
+    out_nrm8 = 0;
+    return safe_read(at + noff, &out_nrm8, 8);
+}
+
+bool is_lucia_nrm(uint64_t nrm8)
+{
+    return nrm8 == kLuciaNrm1 || nrm8 == kLuciaNrm2;
+}
+
+bool head_still_valid(const HeadMesh& h)
+{
+    uint8_t hdr[0x80]{};
+    if (!h.at || !safe_read(h.at, hdr, sizeof(hdr))) return false;
+    uint32_t n = 0;
+    float base[3]{}, step[3]{};
+    uint64_t nrm8 = 0;
+    return parse_head_hdr(h.at, hdr, n, base, step, nrm8) &&
+           n == h.n && is_lucia_nrm(nrm8) &&
+           std::memcmp(base, h.base, 12) == 0 && std::memcmp(step, h.step, 12) == 0;
+}
+
+bool head_holds(const HeadMesh& h, const std::vector<uint64_t>& words)
+{
+    if (!h.at || h.n == 0 || words.size() != h.n || !head_still_valid(h)) return false;
+    std::vector<uint64_t> now(h.n);
+    return safe_read(h.at + 0x80, now.data(), size_t(h.n) * 8) &&
+           std::memcmp(now.data(), words.data(), size_t(h.n) * 8) == 0;
+}
+
+bool compute_landmarks(HeadMesh& h)
+{
+    h.lm = Landmarks{};
+    if (h.n < 1000 || h.P.size() != size_t(h.n) * 3) return false;
+    uint32_t t = 0;
+    for (uint32_t i = 1; i < h.n; ++i)
+        if (h.P[3 * i + 1] < h.P[3 * t + 1]) t = i;
+    h.lm.tipY = static_cast<float>(h.P[3 * t + 1]);
+    h.lm.tipZ = static_cast<float>(h.P[3 * t + 2]);
+    float mZ = 1e9f;
+    for (uint32_t i = 0; i < h.n; ++i) {
+        const float x = static_cast<float>(h.P[3 * i + 0]);
+        const float y = static_cast<float>(h.P[3 * i + 1]);
+        const float z = static_cast<float>(h.P[3 * i + 2]);
+        if (std::fabs(x) < 0.006f && y < h.lm.tipY + 0.035f && z < h.lm.tipZ && z < mZ)
+            mZ = z;
+    }
+    const float L = h.lm.tipZ - mZ;
+    if (!(L > 0.05f && L < 0.13f)) return false;
+    h.lm.L      = L;
+    h.lm.mZ     = mZ;
+    h.lm.subZ   = h.lm.tipZ - 0.21f * L;
+    h.lm.mouthZ = h.lm.tipZ - 0.43f * L;
+    h.lm.pogZ   = h.lm.tipZ - 0.80f * L;
+    h.lm.eyeZ   = h.lm.tipZ + 0.34f * L;
+    h.lm.browZ  = h.lm.tipZ + 0.52f * L;
+    h.lm.foreZ  = h.lm.tipZ + 0.80f * L;
+    h.lm.valid  = true;
+    return true;
+}
+
+inline float ss(float e0, float e1, float x)
+{
+    float t = (x - e0) / (e1 - e0);
+    t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+    return t * t * (3.f - 2.f * t);
+}
+
+float jaw_weight(float side, float depth, float height, const Landmarks& m)
+{
+    const float front  = 1.f - ss(0.050f, 0.100f, depth);
+    const float center = 1.f - ss(0.024f, 0.070f, side);
+    const float mouth  = 1.f - ss(0.018f, m.mouthZ - m.mZ + 0.010f, std::fabs(height - m.mouthZ));
+    return 1.f - front * center * mouth;
+}
+
+void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks& m, float d[3])
+{
+    d[0] = d[1] = d[2] = 0.f;
+    const float X = p[0], Y = p[1], Z = p[2];
+    const float ax = std::fabs(X);
+    const float sx = X < 0.f ? -1.f : (X > 0.f ? 1.f : 0.f);
+    const float ry = Y - m.tipY;
+
+    const float jw = jaw_weight(ax, ry, Z, m);
+    const float jy = 1.f - ss(0.104f, 0.144f, ry);
+
+    // Tab 0: Cheeks
+    if (vals[SL_CHEEK_S] != 0.f) {
+        const float w = ss(m.mouthZ - 0.024f, m.mouthZ - 0.002f, Z) *
+                        (1.f - ss(m.tipZ + 0.006f, m.tipZ + 0.022f, Z)) *
+                        ss(0.022f, 0.038f, ax) * (1.f - ss(0.068f, 0.084f, ax)) *
+                        (1.f - ss(0.080f, 0.112f, ry));
+        d[0] += sx * 0.75f * 0.020f * vals[SL_CHEEK_S] * w;
+        d[1] += -0.66f * 0.020f * vals[SL_CHEEK_S] * w;
+    }
+    if (vals[SL_NASO_FILL] != 0.f) {
+        const float w = ss(m.mouthZ - 0.014f, m.mouthZ + 0.002f, Z) *
+                        (1.f - ss(m.subZ + 0.004f, m.tipZ + 0.012f, Z)) *
+                        ss(0.014f, 0.026f, ax) * (1.f - ss(0.044f, 0.060f, ax)) *
+                        (1.f - ss(0.045f, 0.075f, ry));
+        d[0] += sx * 0.35f * 0.015f * vals[SL_NASO_FILL] * w;
+        d[1] += -0.90f * 0.015f * vals[SL_NASO_FILL] * w;
+    }
+    if (vals[SL_APPLE_CHEEK] != 0.f) {
+        const float w = ss(m.tipZ - 0.008f, m.tipZ + 0.004f, Z) *
+                        (1.f - ss(m.eyeZ - 0.012f, m.eyeZ - 0.002f, Z)) *
+                        ss(0.016f, 0.030f, ax) * (1.f - ss(0.048f, 0.066f, ax)) *
+                        (1.f - ss(0.055f, 0.085f, ry));
+        d[0] += sx * 0.30f * 0.014f * vals[SL_APPLE_CHEEK] * w;
+        d[1] += -0.92f * 0.014f * vals[SL_APPLE_CHEEK] * w;
+        d[2] += 0.20f * 0.010f * vals[SL_APPLE_CHEEK] * w;
+    }
+    if (vals[SL_CHEEK_O] != 0.f || vals[SL_CHEEK_U] != 0.f) {
+        const float zyg = ss(m.tipZ - 0.015f, m.tipZ, Z) *
+                          (1.f - ss(m.tipZ + 0.012f, m.tipZ + 0.024f, Z)) *
+                          ss(0.035f, 0.055f, ax) * (1.f - ss(0.09f, 0.12f, ry));
+        d[0] += sx * vals[SL_CHEEK_O] * zyg;
+        d[2] += vals[SL_CHEEK_U] * zyg;
+    }
+
+    // Tab 1: Nose
+    if (vals[SL_NOSE_TIP_S] != 0.f) {
+        const float cy = m.tipY + 0.016f;
+        const float cz = m.tipZ - 0.001f;
+        const float dy = Y - (m.tipY + 0.008f);
+        const float dz = Z - cz;
+        const float r = std::sqrt(X * X + dy * dy * 0.75f + dz * dz);
+        const float w = (1.f - ss(0.005f, 0.023f, r)) *
+                        ss(m.subZ - 0.006f, m.subZ + 0.002f, Z) *
+                        (1.f - ss(0.022f, 0.036f, ry));
+        const float v = vals[SL_NOSE_TIP_S] * w;
+        d[0] += X * v * 0.85f;
+        d[1] += (Y - cy) * v * 0.85f;
+        d[2] += (Z - cz) * v * 0.85f;
+    }
+    if (vals[SL_NOSE_W] != 0.f) {
+        const float nw = ss(m.subZ - 0.006f, m.subZ, Z) *
+                         (1.f - ss(m.tipZ + 0.004f, m.tipZ + 0.016f, Z)) *
+                         (1.f - ss(0.018f, 0.030f, ax)) *
+                         (1.f - ss(0.025f, 0.045f, ry));
+        d[0] += X * vals[SL_NOSE_W] * nw;
+    }
+    if (vals[SL_NOSE_L] != 0.f || vals[SL_NOSE_U] != 0.f) {
+        const float r = std::sqrt(X * X + (Z - m.tipZ) * (Z - m.tipZ));
+        const float tip = (1.f - ss(0.006f, 0.026f, r)) * (1.f - ss(0.012f, 0.032f, ry));
+        d[1] += -vals[SL_NOSE_L] * tip;
+        d[2] += vals[SL_NOSE_U] * tip;
+    }
+    if (vals[SL_NOSE_B] != 0.f || vals[SL_NOSE_BW] != 0.f) {
+        const float bw = ss(m.tipZ + 0.005f, m.tipZ + 0.013f, Z) *
+                         (1.f - ss(m.eyeZ + 0.004f, m.eyeZ + 0.014f, Z)) *
+                         (1.f - ss(0.007f, 0.015f, ax)) *
+                         (1.f - ss(0.022f, 0.038f, ry));
+        d[1] += -vals[SL_NOSE_B] * bw;
+        d[0] += X * vals[SL_NOSE_BW] * bw;
+    }
+
+    // Tab 2: Lips
+    if (vals[SL_MOUTH_F] != 0.f) {
+        const float mw = ss(m.mouthZ - 0.020f, m.mouthZ - 0.008f, Z) *
+                         (1.f - ss(m.subZ - 0.002f, m.subZ + 0.012f, Z)) *
+                         (1.f - ss(0.024f, 0.040f, ax)) *
+                         (1.f - ss(0.025f, 0.050f, ry));
+        d[1] += -vals[SL_MOUTH_F] * mw;
+    }
+    if (vals[SL_LIP_F] != 0.f || vals[SL_LIP_UP] != 0.f || vals[SL_LIP_LO] != 0.f) {
+        const float w = ss(m.mouthZ - 0.018f, m.mouthZ - 0.010f, Z) *
+                        (1.f - ss(m.mouthZ + 0.008f, m.mouthZ + 0.016f, Z)) *
+                        (1.f - ss(0.018f, 0.028f, ax)) *
+                        (1.f - ss(0.015f, 0.030f, ry));
+        const float dz = Z - m.mouthZ;
+        const float seam = ss(0.0015f, 0.0055f, std::fabs(dz));
+        float lv = vals[SL_LIP_F];
+        if (dz > 0.f) lv += vals[SL_LIP_UP] * ss(0.0005f, 0.003f, dz);
+        else if (dz < 0.f) lv += vals[SL_LIP_LO] * ss(0.0005f, 0.003f, -dz);
+        d[1] += -lv * 0.012f * w;
+        d[2] += (dz < 0.f ? -1.f : (dz > 0.f ? 1.f : 0.f)) * lv * 0.008f * w * seam;
+    }
+    if (vals[SL_MOUTH_W] != 0.f) {
+        const float w = ss(m.mouthZ - 0.02f, m.mouthZ - 0.01f, Z) *
+                        (1.f - ss(m.mouthZ + 0.01f, m.mouthZ + 0.02f, Z)) *
+                        (1.f - ss(0.032f, 0.045f, ax)) *
+                        (1.f - ss(0.03f, 0.05f, ry));
+        d[0] += X * vals[SL_MOUTH_W] * w;
+    }
+    if (vals[SL_MOUTH_SMILE] != 0.f) {
+        const float w = ss(m.mouthZ - 0.014f, m.mouthZ - 0.004f, Z) *
+                        (1.f - ss(m.mouthZ + 0.006f, m.mouthZ + 0.016f, Z)) *
+                        ss(0.014f, 0.024f, ax) * (1.f - ss(0.032f, 0.044f, ax)) *
+                        (1.f - ss(0.028f, 0.048f, ry));
+        d[2] += vals[SL_MOUTH_SMILE] * w;
+    }
+
+    // Tab 3: Jaw & Chin
+    if (vals[SL_FACE_SLIM] != 0.f) {
+        const float fw = ss(m.mZ - 0.015f, m.pogZ, Z) *
+                         (1.f - ss(m.eyeZ - 0.008f, m.browZ, Z)) *
+                         ss(0.020f, 0.045f, ax) * jy * jw;
+        d[0] += X * vals[SL_FACE_SLIM] * fw;
+    }
+    if (vals[SL_JAW_W] != 0.f || vals[SL_JAW_S] != 0.f || vals[SL_JAW_U] != 0.f) {
+        const float jz = ss(m.mZ - 0.03f, m.mZ, Z) * (1.f - ss(m.mouthZ - 0.005f, m.mouthZ + 0.03f, Z));
+        if (vals[SL_JAW_W] != 0.f)
+            d[0] += sx * (vals[SL_JAW_W] * jw) * jz * jy * ss(0.015f, 0.05f, ax);
+        if (vals[SL_JAW_S] != 0.f) {
+            const float w = (vals[SL_JAW_S] * jw) * jz * jy;
+            d[0] += w * X;
+            d[1] += w * (Y - (m.tipY + 0.06f));
+            d[2] += w * (Z - m.mouthZ);
+        }
+        if (vals[SL_JAW_U] != 0.f)
+            d[2] += -(vals[SL_JAW_U] * jw) * (1.f - ss(m.mZ + 0.005f, m.mouthZ - 0.004f, Z)) *
+                    ss(m.mZ - 0.035f, m.mZ - 0.005f, Z) * jy;
+    }
+    if (vals[SL_CHIN_F] != 0.f || vals[SL_CHIN_W] != 0.f || vals[SL_CHIN_U] != 0.f) {
+        const float chin = ss(m.mZ - 0.03f, m.mZ - 0.005f, Z) *
+                           (1.f - ss(m.pogZ + 0.004f, m.mouthZ - 0.007f, Z)) *
+                           (1.f - ss(0.022f, 0.04f, ax)) *
+                           (1.f - ss(0.06f, 0.09f, ry)) * jw;
+        d[1] += -vals[SL_CHIN_F] * chin;
+        d[0] += X * vals[SL_CHIN_W] * chin;
+        d[2] += vals[SL_CHIN_U] * chin;
+    }
+
+    // Tab 4: Brow, Outer Eye & Forehead
+    if (vals[SL_FOREHEAD_F] != 0.f) {
+        const float fw = ss(m.browZ + 0.002f, m.browZ + 0.016f, Z) *
+                         (1.f - ss(m.foreZ + 0.018f, m.foreZ + 0.040f, Z)) *
+                         (1.f - ss(0.038f, 0.062f, ax)) *
+                         (1.f - ss(0.055f, 0.090f, ry));
+        d[1] += -vals[SL_FOREHEAD_F] * fw;
+    }
+    if (vals[SL_BROW_F] != 0.f || vals[SL_BROW_U] != 0.f) {
+        const float br = ss(m.eyeZ + 0.006f, m.browZ - 0.004f, Z) *
+                         (1.f - ss(m.browZ + 0.008f, m.browZ + 0.020f, Z)) *
+                         (1.f - ss(0.042f, 0.062f, ax)) *
+                         (1.f - ss(0.045f, 0.075f, ry));
+        d[1] += -vals[SL_BROW_F] * br;
+        d[2] += vals[SL_BROW_U] * br;
+    }
+    if (vals[SL_EYE_TILT] != 0.f) {
+        const float et = ss(m.eyeZ - 0.010f, m.eyeZ, Z) *
+                         (1.f - ss(m.browZ + 0.004f, m.browZ + 0.018f, Z)) *
+                         ss(0.030f, 0.042f, ax) * (1.f - ss(0.054f, 0.070f, ax)) *
+                         (1.f - ss(0.055f, 0.085f, ry));
+        d[2] += vals[SL_EYE_TILT] * et;
+    }
+    if (vals[SL_TEMPLE_F] != 0.f) {
+        const float tw = ss(m.eyeZ - 0.004f, m.browZ - 0.004f, Z) *
+                         (1.f - ss(m.foreZ + 0.006f, m.foreZ + 0.025f, Z)) *
+                         ss(0.044f, 0.056f, ax) * (1.f - ss(0.072f, 0.088f, ax)) *
+                         (1.f - ss(0.075f, 0.105f, ry));
+        d[0] += sx * vals[SL_TEMPLE_F] * tw;
+        d[1] += -0.35f * vals[SL_TEMPLE_F] * tw;
+    }
+}
+
+// ---- Global State & INI Slots ------------------------------------------------------------------
+
+std::mutex g_state_mutex;
+float g_vals[SL_COUNT]{};
+int g_active_slot = 1;
+bool g_lang_en = false;
+std::vector<HeadMesh> g_heads;
+std::atomic<bool> g_dirty{false};
+std::atomic<bool> g_rescan_req{false};
+std::atomic<uint64_t> g_last_scan_ms{0};
+
+void section_for_slot(int slot, wchar_t* out, size_t cap)
+{
+    if (slot == 1) wcscpy(out, L"Slot1");
+    else if (slot == 2) wcscpy(out, L"Slot2");
+    else wcscpy(out, L"Slot3");
+}
+
+bool load_slot_from_ini(int slot)
+{
+    wchar_t sec[32]{}, probe[32]{};
+    section_for_slot(slot, sec, 32);
+    GetPrivateProfileStringW(sec, L"cheek_s", L"__MISSING__", probe, 32, g_ini_path);
+    const wchar_t* use_sec = sec;
+    if (wcscmp(probe, L"__MISSING__") == 0) {
+        if (slot == 1) {
+            GetPrivateProfileStringW(L"LuciaFace", L"cheek_s", L"__MISSING__", probe, 32, g_ini_path);
+            if (wcscmp(probe, L"__MISSING__") != 0) use_sec = L"LuciaFace";
+            else return false;
+        } else {
+            return false;
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    for (int i = 0; i < SL_COUNT; ++i) {
+        wchar_t key[64]{}, buf[64]{};
+        MultiByteToWideChar(CP_UTF8, 0, kSliders[i].key, -1, key, 64);
+        GetPrivateProfileStringW(use_sec, key, L"0", buf, 64, g_ini_path);
+        g_vals[i] = std::clamp(static_cast<float>(_wtof(buf)), kSliders[i].lo, kSliders[i].hi);
+    }
+    g_active_slot = slot;
+    g_dirty.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+void save_slot_to_ini(int slot)
+{
+    float snap[SL_COUNT]{};
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        std::memcpy(snap, g_vals, sizeof(snap));
+        g_active_slot = slot;
+    }
+    wchar_t sec[32]{}, sbuf[16]{};
+    section_for_slot(slot, sec, 32);
+    swprintf(sbuf, 16, L"%d", slot);
+    WritePrivateProfileStringW(L"General", L"ActiveSlot", sbuf, g_ini_path);
+    WritePrivateProfileStringW(L"General", L"Lang", g_lang_en ? L"en" : L"zh", g_ini_path);
+    for (int i = 0; i < SL_COUNT; ++i) {
+        wchar_t key[64]{}, buf[64]{};
+        MultiByteToWideChar(CP_UTF8, 0, kSliders[i].key, -1, key, 64);
+        swprintf(buf, 64, L"%.5f", snap[i]);
+        WritePrivateProfileStringW(sec, key, buf, g_ini_path);
+    }
+    logf("Saved & locked slot %d", slot);
+}
+
+void load_initial_ini()
+{
+    wchar_t lang[16]{};
+    GetPrivateProfileStringW(L"General", L"Lang", L"zh", lang, 16, g_ini_path);
+    g_lang_en = (_wcsicmp(lang, L"en") == 0);
+    int slot = GetPrivateProfileIntW(L"General", L"ActiveSlot", 1, g_ini_path);
+    if (slot < 1 || slot > 3) slot = 1;
+    if (!load_slot_from_ini(slot)) g_active_slot = slot;
+}
+
+bool any_nonzero(const float v[SL_COUNT])
+{
+    for (int i = 0; i < SL_COUNT; ++i)
+        if (std::fabs(v[i]) > 1e-6f) return true;
+    return false;
+}
+
+void apply_to_head_locked(HeadMesh& h, const float vals[SL_COUNT])
+{
+    if (!h.lm.valid) return;
+    const std::vector<uint64_t>& expected = h.applied ? h.cur : h.orig;
+    if (!head_holds(h, expected)) { h.at = 0; return; }
+    std::vector<uint64_t> next(h.n);
+    if (!any_nonzero(vals)) {
+        next = h.orig;
+    } else {
+        for (uint32_t i = 0; i < h.n; ++i) {
+            const float p[3] = {
+                static_cast<float>(h.P[3 * i + 0]),
+                static_cast<float>(h.P[3 * i + 1]),
+                static_cast<float>(h.P[3 * i + 2])
+            };
+            float d[3]{};
+            eval_sliders(vals, p, h.lm, d);
+            next[i] = fm_encode(h, h.P[3 * i + 0] + d[0], h.P[3 * i + 1] + d[1], h.P[3 * i + 2] + d[2]);
+        }
+    }
+    if (safe_write(h.at + 0x80, next.data(), size_t(h.n) * 8)) {
+        h.cur = std::move(next);
+        h.applied = any_nonzero(vals);
+        gpu_refresh::refresh_range(h.at, 0x80 + size_t(h.n) * 8);
+    }
+}
+
+void scan_lucia_heads()
+{
+    const HANDLE me = GetCurrentProcess();
+    uintptr_t a = 0x10000;
+    MEMORY_BASIC_INFORMATION mbi{};
+    std::vector<uintptr_t> found_addrs;
+
+    while (VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)) == sizeof(mbi) && found_addrs.size() < 16) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const uintptr_t end = base + mbi.RegionSize;
+        const bool ok = mbi.State == MEM_COMMIT &&
+                        !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
+                        (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE));
+        if (ok) {
+            for (uintptr_t p = (base + 0xFFFF) & ~uintptr_t(0xFFFF); p + 0x80 <= end; p += 0x10000) {
+                uint64_t sig = 0;
+                SIZE_T got = 0;
+                if (!ReadProcessMemory(me, reinterpret_cast<const void*>(p), &sig, 8, &got) || got != 8)
+                    continue;
+                if (sig != kFmSigL0) continue;
+                uint8_t hdr[0x80]{};
+                if (!safe_read(p, hdr, sizeof(hdr))) continue;
+                uint32_t n = 0;
+                float b[3]{}, st[3]{};
+                uint64_t nrm8 = 0;
+                if (parse_head_hdr(p, hdr, n, b, st, nrm8) && is_lucia_nrm(nrm8))
+                    found_addrs.push_back(p);
+            }
+        }
+        if (end <= a) break;
+        a = end;
+    }
+
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
+        return !head_still_valid(h);
+    }), g_heads.end());
+
+    for (uintptr_t addr : found_addrs) {
+        bool exists = false;
+        for (const auto& h : g_heads) {
+            if (h.at == addr) { exists = true; break; }
+        }
+        if (exists) continue;
+        uint8_t hdr[0x80]{};
+        if (!safe_read(addr, hdr, sizeof(hdr))) continue;
+        HeadMesh h{};
+        h.at = addr;
+        uint64_t nrm8 = 0;
+        if (!parse_head_hdr(addr, hdr, h.n, h.base, h.step, nrm8)) continue;
+        h.orig.resize(h.n);
+        if (!safe_read(addr + 0x80, h.orig.data(), size_t(h.n) * 8)) continue;
+        h.P.resize(size_t(h.n) * 3);
+        for (uint32_t i = 0; i < h.n; ++i) {
+            uint32_t va, vb, vc;
+            fm_dec(h.orig[i], va, vb, vc);
+            h.P[3 * i + 0] = double(h.base[2]) + double(h.step[2]) * vc;
+            h.P[3 * i + 1] = double(h.base[1]) + double(h.step[1]) * vb;
+            h.P[3 * i + 2] = double(h.base[0]) + double(h.step[0]) * va;
+        }
+        if (!compute_landmarks(h)) continue;
+        logf("Found Lucia LOD0 head at 0x%016llX (%u verts)", static_cast<unsigned long long>(h.at), h.n);
+        if (any_nonzero(g_vals))
+            apply_to_head_locked(h, g_vals);
+        if (h.at != 0)
+            g_heads.push_back(std::move(h));
+    }
+    g_last_scan_ms.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+void apply_all_heads()
+{
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    for (auto& h : g_heads)
+        apply_to_head_locked(h, g_vals);
+    g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
+        return h.at == 0;
+    }), g_heads.end());
+}
+
+// ---- Custom Modern Dark UI with Full 2D Grid Gamepad Navigation --------------------------------
+
+constexpr int kWinW = 660;
+constexpr int kWinH = 620;
+
+constexpr COLORREF kColBg        = RGB(18, 20, 28);
+constexpr COLORREF kColCard      = RGB(26, 29, 41);
+constexpr COLORREF kColHeader    = RGB(22, 25, 36);
+constexpr COLORREF kColBorder    = RGB(48, 54, 74);
+constexpr COLORREF kColBtn       = RGB(35, 39, 55);
+constexpr COLORREF kColBtnHover  = RGB(52, 58, 82);
+constexpr COLORREF kColAccent    = RGB(232, 86, 134);
+constexpr COLORREF kColAccentHov = RGB(248, 108, 154);
+constexpr COLORREF kColFocusRing = RGB(255, 255, 255);
+constexpr COLORREF kColTrack     = RGB(45, 50, 68);
+constexpr COLORREF kColText      = RGB(242, 245, 252);
+constexpr COLORREF kColSubText   = RGB(154, 163, 188);
+
+inline const wchar_t* tr(const wchar_t* zh, const wchar_t* en)
+{
+    return g_lang_en ? en : zh;
+}
+
+enum BtnAction {
+    ACT_NONE = 0,
+    ACT_CLOSE,
+    ACT_LANG,
+    ACT_TAB0, ACT_TAB1, ACT_TAB2, ACT_TAB3, ACT_TAB4,
+    ACT_SLOT1, ACT_SLOT2, ACT_SLOT3,
+    ACT_RESTORE_SLOT,
+    ACT_RESET_ALL,
+    ACT_SAVE,
+    ACT_RESCAN,
+};
+
+struct UiButton {
+    RECT rc;
+    int action;
+    std::wstring text;
+    bool accent;
+    bool active;
+};
+
+struct UiSliderRow {
+    int slider_id;
+    RECT row_rc;
+    RECT val_rc;
+    RECT track_rc;
+    RECT minus_rc;
+    RECT plus_rc;
+};
+
+// 2D Focus Grid:
+// Each grid row is either a slider row (slider_row_idx >= 0) or a list of button actions (excluding ACT_CLOSE).
+struct FocusGridRow {
+    int slider_row_idx = -1;     // >= 0 means this row is g_rows[slider_row_idx]
+    std::vector<int> actions;    // button actions when slider_row_idx < 0
+};
+
+HWND g_hwnd = nullptr;
+HFONT g_f_title = nullptr;
+HFONT g_f_sub   = nullptr;
+HFONT g_f_btn   = nullptr;
+HFONT g_f_label = nullptr;
+HFONT g_f_val   = nullptr;
+
+int g_cur_tab = TAB_CHEEK;
+int g_focus_r = 3; // start on first slider row
+int g_focus_c = 0;
+
+int g_hover_action = ACT_NONE;
+int g_hover_slider = -1;
+int g_hover_step   = 0;
+int g_drag_slider  = -1;
+int g_hold_row     = -1;
+int g_hold_dir     = 0;
+uint64_t g_hold_next_ms = 0;
+
+std::wstring g_toast_msg;
+uint64_t g_toast_until_ms = 0;
+
+std::vector<UiButton> g_buttons;
+std::vector<UiSliderRow> g_rows;
+std::vector<FocusGridRow> g_grid;
+
+void set_toast(const wchar_t* msg)
+{
+    g_toast_msg = msg;
+    g_toast_until_ms = GetTickCount64() + 2800ull;
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void format_val(int id, float v, wchar_t* buf, size_t cap)
+{
+    if (kSliders[id].is_mm)
+        swprintf(buf, cap, L"%+.1fmm", v * 1000.f);
+    else
+        swprintf(buf, cap, L"%+.0f%%", v * 100.f);
+}
+
+float step_size_for(int id)
+{
+    return kSliders[id].is_mm ? 0.0002f : 0.01f;
+}
+
+void step_slider(int row_idx, int dir)
+{
+    if (row_idx < 0 || row_idx >= static_cast<int>(g_rows.size()) || dir == 0) return;
+    const int id = g_rows[row_idx].slider_id;
+    const float st = step_size_for(id);
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        float v = g_vals[id] + dir * st;
+        if (std::fabs(v) < st * 0.4f) v = 0.f;
+        g_vals[id] = std::clamp(v, kSliders[id].lo, kSliders[id].hi);
+    }
+    g_dirty.store(true, std::memory_order_relaxed);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void clamp_focus()
+{
+    if (g_grid.empty()) { g_focus_r = 0; g_focus_c = 0; return; }
+    g_focus_r = std::clamp(g_focus_r, 0, static_cast<int>(g_grid.size()) - 1);
+    const auto& gr = g_grid[g_focus_r];
+    if (gr.slider_row_idx >= 0) {
+        g_focus_c = 0;
+    } else {
+        g_focus_c = std::clamp(g_focus_c, 0, std::max(0, static_cast<int>(gr.actions.size()) - 1));
+    }
+}
+
+int focused_button_action()
+{
+    if (g_focus_r < 0 || g_focus_r >= static_cast<int>(g_grid.size())) return ACT_NONE;
+    const auto& gr = g_grid[g_focus_r];
+    if (gr.slider_row_idx >= 0 || g_focus_c < 0 || g_focus_c >= static_cast<int>(gr.actions.size()))
+        return ACT_NONE;
+    return gr.actions[g_focus_c];
+}
+
+int focused_slider_row()
+{
+    if (g_focus_r < 0 || g_focus_r >= static_cast<int>(g_grid.size())) return -1;
+    return g_grid[g_focus_r].slider_row_idx;
+}
+
+void set_focus_to_action(int act)
+{
+    for (int r = 0; r < static_cast<int>(g_grid.size()); ++r) {
+        for (int c = 0; c < static_cast<int>(g_grid[r].actions.size()); ++c) {
+            if (g_grid[r].actions[c] == act) {
+                g_focus_r = r;
+                g_focus_c = c;
+                return;
+            }
+        }
+    }
+}
+
+void set_focus_to_slider(int sl_row)
+{
+    for (int r = 0; r < static_cast<int>(g_grid.size()); ++r) {
+        if (g_grid[r].slider_row_idx == sl_row) {
+            g_focus_r = r;
+            g_focus_c = 0;
+            return;
+        }
+    }
+}
+
+void rebuild_layout()
+{
+    g_buttons.clear();
+    g_rows.clear();
+    g_grid.clear();
+
+    // Row 0 (Header): CN/EN toggle (focusable) + Close (mouse-only)
+    g_buttons.push_back({{kWinW - 224, 11, kWinW - 156, 41}, ACT_LANG,  g_lang_en ? L"中文" : L"EN", false, false});
+    g_buttons.push_back({{kWinW - 46,  11, kWinW - 14,  41}, ACT_CLOSE, L"×", false, false});
+    g_grid.push_back({-1, {ACT_LANG}});
+
+    // Row 1: 5 Category Tabs directly below header (y = 64..102)
+    const int ty = 64, th = 38, tw = 118, tgap = 7;
+    std::vector<int> tab_acts;
+    for (int t = 0; t < TAB_COUNT; ++t) {
+        int x0 = 20 + t * (tw + tgap);
+        int x1 = (t == TAB_COUNT - 1) ? (kWinW - 20) : (x0 + tw);
+        g_buttons.push_back({{x0, ty, x1, ty + th}, ACT_TAB0 + t, g_lang_en ? kTabNamesEn[t] : kTabNamesZh[t], false, (t == g_cur_tab)});
+        tab_acts.push_back(ACT_TAB0 + t);
+    }
+    g_grid.push_back({-1, tab_acts});
+
+    // Rows 2..2+N-1: Sliders inside card (y = 128 .. 436)
+    int y = 128;
+    for (int id = 0; id < SL_COUNT; ++id) {
+        if (kSliders[id].tab != g_cur_tab) continue;
+        UiSliderRow r{};
+        r.slider_id = id;
+        r.row_rc   = {28,  y,      kWinW - 28, y + 42};
+        r.val_rc   = {256, y,      330,        y + 42};
+        r.track_rc = {342, y + 10, 550,        y + 32};
+        r.minus_rc = {562, y + 7,  590,        y + 35};
+        r.plus_rc  = {596, y + 7,  624,        y + 35};
+        const int idx = static_cast<int>(g_rows.size());
+        g_rows.push_back(r);
+        g_grid.push_back({idx, {}});
+        y += 44;
+    }
+
+    // Slots (left) + Restore Current Slot + Reset All (right) (y = 460..494)
+    const int sy = 460, sh = 34;
+    const int slot_w = 104, gap = 8;
+    for (int s = 0; s < 3; ++s) {
+        int x0 = 20 + s * (slot_w + gap);
+        wchar_t lbl[32]{};
+        if (g_lang_en)
+            swprintf(lbl, 32, (g_active_slot == s + 1) ? L"● Slot %d" : L"Slot %d", s + 1);
+        else
+            swprintf(lbl, 32, (g_active_slot == s + 1) ? L"● 方案 %d" : L"方案 %d", s + 1);
+        g_buttons.push_back({{x0, sy, x0 + slot_w, sy + sh}, ACT_SLOT1 + s, lbl, false, (g_active_slot == s + 1)});
+    }
+    const int rx0 = 20 + 3 * (slot_w + gap) + 6; // 362
+    g_buttons.push_back({{rx0,       sy, rx0 + 148,  sy + sh}, ACT_RESTORE_SLOT, tr(L"恢复当前方案", L"Restore Slot"), false, false});
+    g_buttons.push_back({{rx0 + 156, sy, kWinW - 20, sy + sh}, ACT_RESET_ALL,    tr(L"全部原版",     L"Reset All"),    false, false});
+    g_grid.push_back({-1, {ACT_SLOT1, ACT_SLOT2, ACT_SLOT3, ACT_RESTORE_SLOT, ACT_RESET_ALL}});
+
+    // Bottom main actions (y = 506..548)
+    g_buttons.push_back({{20,  506, 380,        548}, ACT_SAVE,   tr(L"保存并永久锁死当前方案", L"Save & Lock Current Slot"), true, false});
+    g_buttons.push_back({{392, 506, kWinW - 20, 548}, ACT_RESCAN, tr(L"重新扫描头部", L"Rescan Head"), false, false});
+    g_grid.push_back({-1, {ACT_SAVE, ACT_RESCAN}});
+
+    clamp_focus();
+}
+
+void fill_round_rect(HDC hdc, RECT rc, int radius, COLORREF fill, COLORREF border, int border_w = 1)
+{
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = (border_w > 0) ? CreatePen(PS_SOLID, border_w, border) : static_cast<HPEN>(GetStockObject(NULL_PEN));
+    HGDIOBJ old_br = SelectObject(hdc, br);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, old_br);
+    SelectObject(hdc, old_pen);
+    DeleteObject(br);
+    if (border_w > 0) DeleteObject(pen);
+}
+
+void paint_studio(HWND hwnd, HDC hdc_out)
+{
+    HDC hdc = CreateCompatibleDC(hdc_out);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc_out, kWinW, kWinH);
+    HGDIOBJ old_bmp = SelectObject(hdc, bmp);
+    SetBkMode(hdc, TRANSPARENT);
+
+    RECT full{0, 0, kWinW, kWinH};
+    HBRUSH bg_br = CreateSolidBrush(kColBg);
+    FillRect(hdc, &full, bg_br);
+    DeleteObject(bg_br);
+
+    RECT hdr{0, 0, kWinW, 52};
+    HBRUSH hdr_br = CreateSolidBrush(kColHeader);
+    FillRect(hdc, &hdr, hdr_br);
+    DeleteObject(hdr_br);
+
+    RECT bar{20, 14, 25, 38};
+    HBRUSH acc_br = CreateSolidBrush(kColAccent);
+    FillRect(hdc, &bar, acc_br);
+    DeleteObject(acc_br);
+
+    SelectObject(hdc, g_f_title);
+    SetTextColor(hdc, kColText);
+    RECT title_rc{34, 10, kWinW - 234, 42};
+    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v8", L"Lucia 3D Face Sculptor  v8"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, g_f_sub);
+    SetTextColor(hdc, kColSubText);
+    RECT hint_rc{kWinW - 150, 12, kWinW - 52, 42};
+    DrawTextW(hdc, L"F6 / RB+↓", -1, &hint_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    fill_round_rect(hdc, {20, 114, kWinW - 20, 448}, 12, kColCard, kColBorder, 1);
+
+    const int foc_act = focused_button_action();
+    const int foc_sl  = focused_slider_row();
+
+    // Draw buttons (with crisp white focus ring when selected by gamepad!)
+    for (const auto& b : g_buttons) {
+        const bool hov = (b.action == g_hover_action);
+        const bool foc = (b.action == foc_act);
+        COLORREF fill = kColBtn;
+        COLORREF border = kColBorder;
+        int bw = 1;
+        if (b.accent || b.active) {
+            fill = (hov || foc) ? kColAccentHov : kColAccent;
+            border = foc ? kColFocusRing : fill;
+            bw = foc ? 2 : 1;
+        } else if (foc) {
+            fill = kColBtnHover;
+            border = kColFocusRing;
+            bw = 2;
+        } else if (hov) {
+            fill = kColBtnHover;
+            border = RGB(96, 106, 142);
+        }
+        fill_round_rect(hdc, b.rc, 10, fill, border, bw);
+        SelectObject(hdc, g_f_btn);
+        SetTextColor(hdc, kColText);
+        RECT trc = b.rc;
+        DrawTextW(hdc, b.text.c_str(), -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    float snap[SL_COUNT]{};
+    size_t head_cnt = 0;
+    uint32_t verts = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        std::memcpy(snap, g_vals, sizeof(snap));
+        head_cnt = g_heads.size();
+        if (!g_heads.empty()) verts = g_heads[0].n;
+    }
+
+    // Draw sliders
+    for (int i = 0; i < static_cast<int>(g_rows.size()); ++i) {
+        const auto& r = g_rows[i];
+        const int id = r.slider_id;
+        const float v = snap[id];
+        const float lo = kSliders[id].lo, hi = kSliders[id].hi;
+        const float t = std::clamp((v - lo) / (hi - lo), 0.f, 1.f);
+        const float t0 = std::clamp((0.f - lo) / (hi - lo), 0.f, 1.f);
+
+        const bool selected = (i == foc_sl);
+        const bool hovered  = (i == g_drag_slider || i == g_hover_slider);
+        if (selected || hovered) {
+            fill_round_rect(hdc, r.row_rc, 8,
+                            selected ? RGB(38, 43, 62) : RGB(31, 35, 50),
+                            selected ? kColFocusRing : kColBorder, selected ? 2 : 0);
+        }
+        if (selected) {
+            RECT ind{r.row_rc.left + 3, r.row_rc.top + 8, r.row_rc.left + 7, r.row_rc.bottom - 8};
+            HBRUSH ibr = CreateSolidBrush(kColAccent);
+            FillRect(hdc, &ind, ibr);
+            DeleteObject(ibr);
+        }
+
+        // Label
+        SelectObject(hdc, g_f_label);
+        SetTextColor(hdc, (selected || hovered) ? RGB(255, 255, 255) : kColText);
+        RECT lrc{r.row_rc.left + 14, r.row_rc.top, r.val_rc.left - 4, r.row_rc.bottom};
+        DrawTextW(hdc, g_lang_en ? kSliders[id].label_en : kSliders[id].label_zh, -1, &lrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        // Value (LEFT of track)
+        wchar_t vtxt[32]{};
+        format_val(id, v, vtxt, 32);
+        SelectObject(hdc, g_f_val);
+        SetTextColor(hdc, (std::fabs(v) > 1e-6f) ? kColAccentHov : kColSubText);
+        RECT vrc = r.val_rc;
+        DrawTextW(hdc, vtxt, -1, &vrc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        // Track
+        const int cy = (r.track_rc.top + r.track_rc.bottom) / 2;
+        const int tx0 = r.track_rc.left, tx1 = r.track_rc.right, tw = tx1 - tx0;
+        fill_round_rect(hdc, {tx0, cy - 4, tx1, cy + 4}, 6, kColTrack, kColTrack, 0);
+
+        const int x0 = tx0 + static_cast<int>(std::round(t0 * tw));
+        HBRUSH zbr = CreateSolidBrush(RGB(100, 110, 140));
+        RECT zrc{x0 - 1, cy - 7, x0 + 1, cy + 7};
+        FillRect(hdc, &zrc, zbr);
+        DeleteObject(zbr);
+
+        const int xcur = tx0 + static_cast<int>(std::round(t * tw));
+        const int fl = std::min(x0, xcur), fr = std::max(x0, xcur);
+        if (fr - fl >= 2)
+            fill_round_rect(hdc, {fl, cy - 4, fr, cy + 4}, 6, kColAccent, kColAccent, 0);
+
+        const int rad = (selected || hovered) ? 9 : 7;
+        HBRUSH tbr = CreateSolidBrush(RGB(255, 255, 255));
+        HPEN tpen = CreatePen(PS_SOLID, 2, kColAccent);
+        HGDIOBJ obr = SelectObject(hdc, tbr), open = SelectObject(hdc, tpen);
+        Ellipse(hdc, xcur - rad, cy - rad, xcur + rad, cy + rad);
+        SelectObject(hdc, obr); SelectObject(hdc, open);
+        DeleteObject(tbr); DeleteObject(tpen);
+
+        // [-] and [+] buttons
+        const bool hov_m = (i == g_hover_slider && g_hover_step == -1) || (i == g_hold_row && g_hold_dir == -1);
+        const bool hov_p = (i == g_hover_slider && g_hover_step == +1) || (i == g_hold_row && g_hold_dir == +1);
+        fill_round_rect(hdc, r.minus_rc, 7, hov_m ? kColAccent : kColBtn, hov_m ? kColAccent : kColBorder, 1);
+        fill_round_rect(hdc, r.plus_rc,  7, hov_p ? kColAccent : kColBtn, hov_p ? kColAccent : kColBorder, 1);
+        SelectObject(hdc, g_f_btn);
+        SetTextColor(hdc, kColText);
+        RECT mrc = r.minus_rc, prc = r.plus_rc;
+        DrawTextW(hdc, L"−", -1, &mrc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"+", -1, &prc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    // Footer legend + status
+    SelectObject(hdc, g_f_sub);
+    SetTextColor(hdc, RGB(122, 132, 160));
+    RECT pad_rc{22, 556, kWinW - 22, 578};
+    DrawTextW(hdc,
+              tr(L"手柄: RB+↓ 开关 · ↑↓←→ 全界面导航/调滑条 · LB/RB 切页 · A 确认按钮 · X 滑条归零 · 右摇杆转视角",
+                 L"Pad: RB+Down Toggle · D-Pad Navigate/Adjust · LB/RB Tabs · A Confirm · X Reset Slider · RS Camera"),
+              -1, &pad_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    wchar_t sbuf[256]{};
+    if (!g_toast_msg.empty() && GetTickCount64() < g_toast_until_ms) {
+        swprintf(sbuf, 256, L"✓ %ls", g_toast_msg.c_str());
+        SetTextColor(hdc, RGB(118, 232, 168));
+    } else if (head_cnt > 0) {
+        if (g_lang_en)
+            swprintf(sbuf, 256, L"● Lucia Head Locked (%u verts)  |  Slot %d  |  GPU: %ls",
+                     verts, g_active_slot, gpu_refresh::g_ready ? L"Ready" : L"Pending");
+        else
+            swprintf(sbuf, 256, L"● 已锁定露西亚头部 (%u 顶点)  |  当前: 方案 %d  |  GPU 刷新: %ls",
+                     verts, g_active_slot, gpu_refresh::g_ready ? L"就绪" : L"等待");
+        SetTextColor(hdc, kColSubText);
+    } else {
+        swprintf(sbuf, 256, L"○ %ls", tr(L"等待露西亚加载 (进游戏后自动锁定)", L"Waiting for Lucia head mesh..."));
+        SetTextColor(hdc, RGB(230, 185, 100));
+    }
+    RECT src{22, 582, kWinW - 22, 608};
+    DrawTextW(hdc, sbuf, -1, &src, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    HPEN bpen = CreatePen(PS_SOLID, 1, kColBorder);
+    HGDIOBJ op = SelectObject(hdc, bpen), ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Rectangle(hdc, 0, 0, kWinW, kWinH);
+    SelectObject(hdc, op); SelectObject(hdc, ob);
+    DeleteObject(bpen);
+
+    BitBlt(hdc_out, 0, 0, kWinW, kWinH, hdc, 0, 0, SRCCOPY);
+    SelectObject(hdc, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(hdc);
+}
+
+void set_panel_visible(bool show)
+{
+    if (!g_hwnd) return;
+    if (show) {
+        rebuild_layout();
+        g_panel_open.store(true, std::memory_order_relaxed);
+        ShowWindow(g_hwnd, SW_SHOW);
+        SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    } else {
+        g_panel_open.store(false, std::memory_order_relaxed);
+        // Suppress game pad briefly for 220ms after closing so the RB+Down release never leaks to game
+        g_suppress_game_until_ms.store(GetTickCount64() + 220ull, std::memory_order_relaxed);
+        ShowWindow(g_hwnd, SW_HIDE);
+    }
+}
+
+void update_slider_from_x(int row_idx, int mx)
+{
+    if (row_idx < 0 || row_idx >= static_cast<int>(g_rows.size())) return;
+    set_focus_to_slider(row_idx);
+    const auto& r = g_rows[row_idx];
+    const int id = r.slider_id;
+    const float t = std::clamp(static_cast<float>(mx - r.track_rc.left) / std::max<int>(1, r.track_rc.right - r.track_rc.left), 0.f, 1.f);
+    float v = kSliders[id].lo + t * (kSliders[id].hi - kSliders[id].lo);
+    const float span = kSliders[id].hi - kSliders[id].lo;
+    if (std::fabs(v) < span * 0.015f) v = 0.f;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        g_vals[id] = v;
+    }
+    g_dirty.store(true, std::memory_order_relaxed);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void reset_all_to_vanilla()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        std::memset(g_vals, 0, sizeof(g_vals));
+    }
+    g_dirty.store(true, std::memory_order_relaxed);
+    set_toast(tr(L"已恢复全部原版", L"Reset all sliders to vanilla"));
+}
+
+void switch_slot(int slot)
+{
+    // If clicking the ALREADY active slot, never wipe unsaved edits!
+    // Use "恢复当前方案" explicitly to reload saved values of the current slot.
+    if (slot == g_active_slot) {
+        wchar_t m[64]{};
+        swprintf(m, 64, tr(L"当前已在 方案 %d（如需撤销请点【恢复当前方案】）", L"Already on Slot %d (use Restore Slot to revert)"), slot);
+        set_toast(m);
+        return;
+    }
+    if (load_slot_from_ini(slot)) {
+        rebuild_layout();
+        wchar_t m[64]{};
+        swprintf(m, 64, tr(L"已切换至 方案 %d", L"Loaded Slot %d"), slot);
+        set_toast(m);
+    } else {
+        g_active_slot = slot;
+        rebuild_layout();
+        wchar_t m[64]{};
+        swprintf(m, 64, tr(L"已切换至空方案 %d（保留当前参数，点保存写入）", L"Switched to empty Slot %d (press Save to store)"), slot);
+        set_toast(m);
+    }
+}
+
+int g_pending_confirm_act = ACT_NONE;
+uint64_t g_pending_confirm_until = 0;
+
+void handle_button(int act)
+{
+    const uint64_t now = GetTickCount64();
+    if (act != g_pending_confirm_act) {
+        g_pending_confirm_act = ACT_NONE;
+        g_pending_confirm_until = 0;
+    }
+
+    if (act == ACT_CLOSE) {
+        set_panel_visible(false);
+    } else if (act == ACT_LANG) {
+        g_lang_en = !g_lang_en;
+        WritePrivateProfileStringW(L"General", L"Lang", g_lang_en ? L"en" : L"zh", g_ini_path);
+        rebuild_layout();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    } else if (act >= ACT_TAB0 && act <= ACT_TAB4) {
+        g_cur_tab = act - ACT_TAB0;
+        rebuild_layout();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    } else if (act == ACT_RESTORE_SLOT) {
+        if (load_slot_from_ini(g_active_slot)) {
+            wchar_t m[64]{};
+            swprintf(m, 64, tr(L"已恢复 方案 %d 已保存的数值", L"Restored saved values of Slot %d"), g_active_slot);
+            set_toast(m);
+        } else {
+            wchar_t m[64]{};
+            swprintf(m, 64, tr(L"方案 %d 尚未保存过", L"Slot %d has no saved data yet"), g_active_slot);
+            set_toast(m);
+        }
+    } else if (act == ACT_RESET_ALL) {
+        if (g_pending_confirm_act == act && now < g_pending_confirm_until) {
+            g_pending_confirm_act = ACT_NONE;
+            g_pending_confirm_until = 0;
+            reset_all_to_vanilla();
+        } else {
+            g_pending_confirm_act = act;
+            g_pending_confirm_until = now + 3000ull;
+            set_toast(tr(L"再按一次确认全部恢复原版！", L"Press again to confirm Reset All!"));
+        }
+    } else if (act >= ACT_SLOT1 && act <= ACT_SLOT3) {
+        switch_slot(act - ACT_SLOT1 + 1);
+    } else if (act == ACT_SAVE) {
+        save_slot_to_ini(g_active_slot);
+        wchar_t m[64]{};
+        swprintf(m, 64, tr(L"方案 %d 已保存并永久锁死！", L"Slot %d Saved & Locked!"), g_active_slot);
+        set_toast(m);
+    } else if (act == ACT_RESCAN) {
+        g_rescan_req.store(true, std::memory_order_relaxed);
+        set_toast(tr(L"正在重新扫描露西亚头部...", L"Rescanning Lucia head..."));
+    }
+}
+
+LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        paint_studio(hwnd, hdc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        for (const auto& b : g_buttons) {
+            if (PtInRect(&b.rc, pt)) {
+                if (b.action != ACT_CLOSE) set_focus_to_action(b.action);
+                handle_button(b.action);
+                return 0;
+            }
+        }
+        for (int i = 0; i < static_cast<int>(g_rows.size()); ++i) {
+            if (PtInRect(&g_rows[i].minus_rc, pt)) {
+                set_focus_to_slider(i);
+                g_hold_row = i; g_hold_dir = -1;
+                g_hold_next_ms = GetTickCount64() + 280ull;
+                SetCapture(hwnd);
+                step_slider(i, -1);
+                return 0;
+            }
+            if (PtInRect(&g_rows[i].plus_rc, pt)) {
+                set_focus_to_slider(i);
+                g_hold_row = i; g_hold_dir = +1;
+                g_hold_next_ms = GetTickCount64() + 280ull;
+                SetCapture(hwnd);
+                step_slider(i, +1);
+                return 0;
+            }
+            RECT hit = g_rows[i].track_rc;
+            hit.left -= 8; hit.right += 8;
+            if (PtInRect(&hit, pt)) {
+                g_drag_slider = i;
+                SetCapture(hwnd);
+                update_slider_from_x(i, pt.x);
+                return 0;
+            }
+            if (PtInRect(&g_rows[i].row_rc, pt)) {
+                set_focus_to_slider(i);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+        }
+        if (pt.y <= 52) {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK:
+        return 0;
+    case WM_MOUSEMOVE: {
+        const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (g_drag_slider >= 0) {
+            update_slider_from_x(g_drag_slider, pt.x);
+            return 0;
+        }
+        int new_act = ACT_NONE, new_sl = -1, new_st = 0;
+        for (const auto& b : g_buttons) {
+            if (PtInRect(&b.rc, pt)) { new_act = b.action; break; }
+        }
+        for (int i = 0; i < static_cast<int>(g_rows.size()); ++i) {
+            if (PtInRect(&g_rows[i].row_rc, pt)) {
+                new_sl = i;
+                if (PtInRect(&g_rows[i].minus_rc, pt)) new_st = -1;
+                else if (PtInRect(&g_rows[i].plus_rc, pt)) new_st = +1;
+                break;
+            }
+        }
+        if (new_act != g_hover_action || new_sl != g_hover_slider || new_st != g_hover_step) {
+            g_hover_action = new_act;
+            g_hover_slider = new_sl;
+            g_hover_step   = new_st;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        if (g_drag_slider >= 0 || g_hold_row >= 0) {
+            g_drag_slider = -1;
+            g_hold_row = -1;
+            g_hold_dir = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_TIMER:
+        if (IsWindowVisible(hwnd))
+            InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_CLOSE:
+        set_panel_visible(false);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void create_overlay_window(HINSTANCE hinst)
+{
+    g_f_title = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+    g_f_sub   = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+    g_f_btn   = CreateFontW(17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+    g_f_label = CreateFontW(17, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+    g_f_val   = CreateFontW(16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH | FF_SWISS, L"Consolas");
+
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = hinst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"LuciaFaceSculptStudioV6";
+    RegisterClassExW(&wc);
+
+    g_hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+        wc.lpszClassName, L"Lucia 3D Face Sculptor v6",
+        WS_POPUP,
+        32, 48, kWinW, kWinH, nullptr, nullptr, hinst, nullptr);
+
+    SetLayeredWindowAttributes(g_hwnd, 0, 242, LWA_ALPHA);
+    rebuild_layout();
+    set_focus_to_slider(0);
+    SetTimer(g_hwnd, 1, 1000, nullptr);
+}
+
+void move_focus_ud(int dir)
+{
+    if (g_grid.empty()) return;
+    g_focus_r = (g_focus_r + dir + static_cast<int>(g_grid.size())) % static_cast<int>(g_grid.size());
+    clamp_focus();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void move_focus_or_adjust_lr(int dir)
+{
+    const int sl = focused_slider_row();
+    if (sl >= 0) {
+        step_slider(sl, dir);
+    } else if (g_focus_r >= 0 && g_focus_r < static_cast<int>(g_grid.size())) {
+        const auto& acts = g_grid[g_focus_r].actions;
+        if (!acts.empty()) {
+            g_focus_c = (g_focus_c + dir + static_cast<int>(acts.size())) % static_cast<int>(acts.size());
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+        }
+    }
+}
+
+DWORD WINAPI ui_thread(LPVOID param)
+{
+    HINSTANCE hinst = reinterpret_cast<HINSTANCE>(param);
+    create_overlay_window(hinst);
+
+    bool prev_f6 = false;
+    WORD prev_w = 0;
+    bool rb_used_combo = false;
+    uint64_t pad_lr_next_ms = 0;
+    uint64_t pad_ud_next_ms = 0;
+    int prev_lr = 0, prev_ud = 0;
+
+    MSG msg{};
+    for (;;) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+        const uint64_t now = GetTickCount64();
+
+        if (g_hold_row >= 0 && g_hold_dir != 0 && now >= g_hold_next_ms) {
+            g_hold_next_ms = now + 45ull;
+            step_slider(g_hold_row, g_hold_dir);
+        }
+
+        const bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
+        if (f6 && !prev_f6) set_panel_visible(!g_panel_open.load(std::memory_order_relaxed));
+        prev_f6 = f6;
+
+        XINPUT_STATE st{};
+        if (read_raw_xinput(&st) == ERROR_SUCCESS) {
+            const WORD w = st.Gamepad.wButtons;
+            const WORD rising  = static_cast<WORD>(w & ~prev_w);
+            const WORD falling = static_cast<WORD>(prev_w & ~w);
+
+            const bool rb_down = (w & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
+            const bool down_now = (w & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
+
+            // RB + D-Pad Down: ONLY gamepad shortcut to open AND close the panel
+            if ((rb_down && (rising & XINPUT_GAMEPAD_DPAD_DOWN)) ||
+                (down_now && (rising & XINPUT_GAMEPAD_RIGHT_SHOULDER))) {
+                rb_used_combo = true;
+                set_panel_visible(!g_panel_open.load(std::memory_order_relaxed));
+            } else if (g_panel_open.load(std::memory_order_relaxed)) {
+                // LB / RB quick tab switch
+                if (rising & XINPUT_GAMEPAD_LEFT_SHOULDER) {
+                    g_cur_tab = (g_cur_tab + TAB_COUNT - 1) % TAB_COUNT;
+                    rebuild_layout();
+                    set_focus_to_slider(0);
+                    InvalidateRect(g_hwnd, nullptr, FALSE);
+                }
+                if ((falling & XINPUT_GAMEPAD_RIGHT_SHOULDER) && !rb_used_combo) {
+                    g_cur_tab = (g_cur_tab + 1) % TAB_COUNT;
+                    rebuild_layout();
+                    set_focus_to_slider(0);
+                    InvalidateRect(g_hwnd, nullptr, FALSE);
+                }
+
+                // Up/Down navigation across ENTIRE UI (D-Pad or Left Stick)
+                int ud = 0;
+                if (!rb_down) {
+                    if ((w & XINPUT_GAMEPAD_DPAD_UP) || st.Gamepad.sThumbLY > 18000) ud = -1;
+                    else if ((w & XINPUT_GAMEPAD_DPAD_DOWN) || st.Gamepad.sThumbLY < -18000) ud = +1;
+                }
+                if (ud != 0) {
+                    if (ud != prev_ud) {
+                        pad_ud_next_ms = now + 260ull;
+                        move_focus_ud(ud);
+                    } else if (now >= pad_ud_next_ms) {
+                        pad_ud_next_ms = now + 100ull;
+                        move_focus_ud(ud);
+                    }
+                }
+                prev_ud = ud;
+
+                // Left/Right: move between buttons on button rows, or adjust value on slider rows
+                int lr = 0;
+                if ((w & XINPUT_GAMEPAD_DPAD_LEFT) || st.Gamepad.sThumbLX < -18000) lr = -1;
+                else if ((w & XINPUT_GAMEPAD_DPAD_RIGHT) || st.Gamepad.sThumbLX > 18000) lr = +1;
+                if (lr != 0) {
+                    const bool on_slider = (focused_slider_row() >= 0);
+                    if (lr != prev_lr) {
+                        pad_lr_next_ms = now + (on_slider ? 220ull : 260ull);
+                        move_focus_or_adjust_lr(lr);
+                    } else if (now >= pad_lr_next_ms) {
+                        pad_lr_next_ms = now + (on_slider ? 40ull : 130ull);
+                        move_focus_or_adjust_lr(lr);
+                    }
+                }
+                prev_lr = lr;
+
+                // A: confirm focused button
+                if (rising & XINPUT_GAMEPAD_A) {
+                    const int act = focused_button_action();
+                    if (act != ACT_NONE) handle_button(act);
+                }
+
+                // X: reset focused slider to 0
+                if (rising & XINPUT_GAMEPAD_X) {
+                    const int sl = focused_slider_row();
+                    if (sl >= 0 && sl < static_cast<int>(g_rows.size())) {
+                        {
+                            std::lock_guard<std::mutex> lock(g_state_mutex);
+                            g_vals[g_rows[sl].slider_id] = 0.f;
+                        }
+                        g_dirty.store(true, std::memory_order_relaxed);
+                        set_toast(tr(L"已归零当前滑条 (X)", L"Slider reset to 0 (X)"));
+                    }
+                }
+            }
+
+            if (!rb_down) rb_used_combo = false;
+            prev_w = w;
+        }
+        Sleep(15);
+    }
+    return 0;
+}
+
+DWORD WINAPI worker_thread(LPVOID param)
+{
+    HMODULE self = reinterpret_cast<HMODULE>(param);
+    init_paths(self);
+    logf("LuciaFaceSculpt v8 studio DLL started (clean layout, explicit triggers only, multi-layer input blocker)");
+
+    load_initial_ini();
+    install_xinput_hooks();
+
+    for (int i = 0; i < 600 && !g_game_base; ++i) {
+        g_game_base = find_game_image();
+        if (!g_game_base) Sleep(50);
+    }
+    if (!g_game_base) {
+        logf("ERROR: GTA VI 1.0.2.1 executable image not found");
+        return 0;
+    }
+    logf("Found game_scarlett_master.exe at 0x%016llX", static_cast<unsigned long long>(g_game_base));
+    Sleep(400);
+    install_pad_native_hooks(g_game_base);
+
+    HANDLE ui = CreateThread(nullptr, 0, ui_thread, self, 0, nullptr);
+    if (ui) CloseHandle(ui);
+
+    Sleep(2000);
+    uint64_t last_apply_ms = 0;
+    uint64_t last_check_ms = 0;
+    for (;;) {
+        const uint64_t now = GetTickCount64();
+
+        bool need_scan = g_rescan_req.exchange(false, std::memory_order_relaxed);
+        if (!need_scan && (now - last_check_ms) >= 2000ull) {
+            last_check_ms = now;
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
+                return !head_still_valid(h);
+            }), g_heads.end());
+            if (g_heads.empty() && (now - g_last_scan_ms.load(std::memory_order_relaxed)) >= 4000ull)
+                need_scan = true;
+        }
+        if (need_scan) scan_lucia_heads();
+
+        if (g_dirty.load(std::memory_order_relaxed) && (now - last_apply_ms) >= 30ull) {
+            g_dirty.store(false, std::memory_order_relaxed);
+            last_apply_ms = now;
+            apply_all_heads();
+        }
+        Sleep(25);
+    }
+    return 0;
+}
+
+} // namespace
+
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hinst);
+        HANDLE th = CreateThread(nullptr, 0, worker_thread, hinst, 0, nullptr);
+        if (th) CloseHandle(th);
+    }
+    return TRUE;
+}
