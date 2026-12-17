@@ -17,20 +17,34 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
 
-function Find-Tool([string]$Name) {
-    if ($MinGwBin -and (Test-Path (Join-Path $MinGwBin $Name))) {
-        return (Join-Path $MinGwBin $Name)
+function Find-Tool([string[]]$Names) {
+    $searchDirs = @()
+    if ($MinGwBin) { $searchDirs += $MinGwBin }
+    $searchDirs += @(
+        "C:\msys64\mingw64\bin",
+        "C:\mingw64\bin",
+        "C:\ProgramData\mingw64\mingw64\bin",
+        "E:\GAME\GTA6\tools\w64devkit\w64devkit\bin"
+    )
+    foreach ($n in $Names) {
+        if ($MinGwBin -and (Test-Path (Join-Path $MinGwBin $n))) {
+            return (Join-Path $MinGwBin $n)
+        }
+        $cmd = Get-Command $n -ErrorAction SilentlyContinue
+        if ($cmd) { return $cmd.Source }
     }
-    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    $fallback = "E:\GAME\GTA6\tools\w64devkit\w64devkit\bin\$Name"
-    if (Test-Path $fallback) { return $fallback }
-    throw "Could not find $Name. Install MinGW-w64 (e.g. w64devkit) or pass -MinGwBin <path>."
+    foreach ($d in $searchDirs) {
+        foreach ($n in $Names) {
+            $p = Join-Path $d $n
+            if (Test-Path $p) { return $p }
+        }
+    }
+    throw "Could not find $($Names -join ' / '). Install MinGW-w64 or pass -MinGwBin <path>."
 }
 
-$gcc   = Find-Tool "x86_64-w64-mingw32-gcc.exe"
-$gxx   = Find-Tool "x86_64-w64-mingw32-g++.exe"
-$strip = Find-Tool "strip.exe"
+$gcc   = Find-Tool @("x86_64-w64-mingw32-gcc.exe", "gcc.exe")
+$gxx   = Find-Tool @("x86_64-w64-mingw32-g++.exe", "g++.exe")
+$strip = Find-Tool @("strip.exe")
 
 $BuildDir = Join-Path $Root "build"
 $DistDir  = Join-Path $Root "dist"

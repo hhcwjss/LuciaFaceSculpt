@@ -5,10 +5,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview.jpg" alt="Lucia 3D Face Sculptor UI" width="560" />
+  <img src="docs/preview.png" alt="Lucia 3D Face Sculptor UI" width="560" />
 </p>
 
-A lightweight, **standalone VODKA mod (no VISE required)** for **GTA VI (Xbox Series build `1.0.2.1`)** that lets you sculpt Lucia's 3D head mesh in real time and permanently lock your preferred facial proportions—without affecting her body physique, facial animations, or save files.
+A lightweight, **standalone real-time 3D face sculpting mod** built for the **GTA VI VODKA** version (no VISE required). It lets you sculpt Lucia's 3D head mesh in real time and permanently lock your preferred facial proportions—without affecting her body physique, facial animations, or save files. If it doesn't work on other game/runner versions, you can easily ask AI to adapt the offsets/signatures from the included source code.
 
 ---
 
@@ -43,7 +43,7 @@ A lightweight, **standalone VODKA mod (no VISE required)** for **GTA VI (Xbox Se
 3. Launch the game in **Borderless Windowed** mode (recommended so the floating overlay displays cleanly on top of the game).
 4. Once Lucia is loaded in-game, press **`F6`** or **`RB + D-Pad Down`** to open the sculptor.
 
-> **Target Build**: GTA VI Xbox Series `1.0.2.1` (`SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`) running on VODKA.
+> **Tested Build**: GTA VI VODKA version (`1.0.2.1`, `SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`). Other versions may require minor offset/signature updates using the open-source code (easily adjustable with AI).
 
 ---
 
