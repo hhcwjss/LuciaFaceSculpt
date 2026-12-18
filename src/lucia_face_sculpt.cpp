@@ -33,11 +33,32 @@ namespace {
 constexpr uint32_t kTargetImageSize = 184995840u;
 constexpr uint32_t kTargetTimestamp = 0x6AF783D4u;
 constexpr uint32_t kRvaProbeExec            = 0x03E8DD30u;
+constexpr uint32_t kRvaGetFrameCount        = 0x03E85700u;
 constexpr uint32_t kRvaPadGetControlNormal  = 0x04BCA980u;
 constexpr uint32_t kRvaPadGetControlValue   = 0x04BCAA40u;
 constexpr uint32_t kRvaPadIsJustPressed     = 0x04BCF540u;
 constexpr uint32_t kRvaPadIsJustReleased    = 0x04BCF5A0u;
 constexpr uint32_t kRvaPadIsPressed         = 0x04BCF600u;
+
+// Ped pool & entity GUID RVAs (1.0.2.1)
+constexpr uint32_t kRvaPlayerPed            = 0x0AB56E38u;
+constexpr uint32_t kRvaPedPool              = 0x0ABB6918u;
+constexpr uint32_t kRvaSkSort               = 0x027BF6C0u;
+constexpr uint32_t kRvaSkFind               = 0x00ECA500u;
+constexpr uint32_t kRvaGameAlloc16          = 0x04F97130u;
+constexpr uint32_t kRvaSkBuckets            = 0x0A9D6368u;
+constexpr uint32_t kRvaSkNBuckets           = 0x0A9D6370u;
+constexpr uint32_t kRvaSkCount              = 0x0A9D6378u;
+constexpr uint32_t kRvaSkRecords            = 0x0A9D7548u;
+constexpr uint32_t kSkTemplateHash          = 0xA4EEE66Au;
+constexpr uint64_t kLuciaModelHash          = 0x6B13B6B43F959856ull;
+
+constexpr uint32_t kRvaHcRamps              = 0x07BDFDC0u;
+constexpr uint32_t kRvaHcSets               = 0x07BDFEF0u;
+constexpr uint32_t kRvaHcInstGen            = 0x07C17778u;
+constexpr uint32_t kRvaHcInstPtr            = 0x07C177A8u;
+constexpr uint32_t kHcStockRamp             = 0x2F94D443u;
+constexpr uint32_t kPlaceEyebrows           = 0xC9469A2Bu;
 
 struct NativeCallContext {
     uint64_t* args;
@@ -64,14 +85,15 @@ enum TabId {
     TAB_LIPS,
     TAB_JAW,
     TAB_BROW,
+    TAB_SKIN,
     TAB_COUNT
 };
 
 constexpr const wchar_t* kTabNamesZh[TAB_COUNT] = {
-    L"脸颊颧骨", L"鼻子精修", L"嘴唇嘴型", L"下颌下巴", L"眉眼额头"
+    L"脸颊颧骨", L"鼻子精修", L"嘴唇嘴型", L"下颌下巴", L"眉眼额头", L"肤色眉色"
 };
 constexpr const wchar_t* kTabNamesEn[TAB_COUNT] = {
-    L"Cheeks", L"Nose", L"Lips", L"Jaw & Chin", L"Brow & Eye"
+    L"Cheeks", L"Nose", L"Lips", L"Jaw", L"Brow", L"Skin/Color"
 };
 
 enum SliderId {
@@ -108,8 +130,17 @@ enum SliderId {
     SL_BROW_U,
     SL_EYE_TILT,
     SL_TEMPLE_F,
+
+    // Tab 5: Whole-body Seamless Gradient Skin Tone + Real-Time 3D Eyebrow Color
+    SL_SKIN_TONE,
+    SL_SKIN_WARMTH,
+    SL_BROW_HUE,
+    SL_BROW_LIGHT,
+
     SL_COUNT
 };
+
+enum ValUnit { UNIT_PCT = 0, UNIT_MM = 1, UNIT_DEG = 2, UNIT_IDX = 3 };
 
 struct SliderDef {
     int tab;
@@ -118,43 +149,48 @@ struct SliderDef {
     const wchar_t* label_en;
     float lo;
     float hi;
-    bool is_mm;
+    int unit;
 };
 
 constexpr SliderDef kSliders[SL_COUNT] = {
-    {TAB_CHEEK, "cheek_s",     L"脸颊丰满度 (抗瘦凹陷)",   L"Cheek Fullness",         -0.30f,  0.45f, false},
-    {TAB_CHEEK, "naso_fill",   L"鼻唇沟 / 嘴角两侧饱满",   L"Nasolabial Fill",        -0.20f,  0.40f, false},
-    {TAB_CHEEK, "apple_cheek", L"苹果肌饱满度",            L"Apple Cheeks",           -0.25f,  0.40f, false},
-    {TAB_CHEEK, "cheek_o",     L"颧骨外扩 / 内收",         L"Cheekbones Out / In",    -0.010f, 0.010f, true},
-    {TAB_CHEEK, "cheek_u",     L"颧骨高度",                L"Cheekbone Height",       -0.006f, 0.006f, true},
+    {TAB_CHEEK, "cheek_s",     L"脸颊丰满度 (抗瘦凹陷)",   L"Cheek Fullness",         -0.30f,  0.45f, UNIT_PCT},
+    {TAB_CHEEK, "naso_fill",   L"鼻唇沟 / 嘴角两侧饱满",   L"Nasolabial Fill",        -0.20f,  0.40f, UNIT_PCT},
+    {TAB_CHEEK, "apple_cheek", L"苹果肌饱满度",            L"Apple Cheeks",           -0.25f,  0.40f, UNIT_PCT},
+    {TAB_CHEEK, "cheek_o",     L"颧骨外扩 / 内收",         L"Cheekbones Out / In",    -0.010f, 0.010f, UNIT_MM},
+    {TAB_CHEEK, "cheek_u",     L"颧骨高度",                L"Cheekbone Height",       -0.006f, 0.006f, UNIT_MM},
 
-    {TAB_NOSE,  "nose_tip_s",  L"鼻头大小 (3D 整体缩放)",  L"Nose Tip Size (3D)",     -0.35f,  0.30f, false},
-    {TAB_NOSE,  "nose_w",      L"鼻翼宽度 (鼻侧缩窄)",     L"Nostril Width",          -0.35f,  0.30f, false},
-    {TAB_NOSE,  "nose_l",      L"鼻长 / 鼻头前翘",         L"Nose Length",            -0.008f, 0.006f, true},
-    {TAB_NOSE,  "nose_u",      L"鼻尖高度 (上翘 / 下垂)",  L"Nose Tip Height",        -0.006f, 0.006f, true},
-    {TAB_NOSE,  "nose_b",      L"鼻梁 / 山根挺度",         L"Nose Bridge Height",     -0.006f, 0.008f, true},
-    {TAB_NOSE,  "nose_bw",     L"鼻梁粗细",                L"Nose Bridge Width",      -0.30f,  0.30f, false},
+    {TAB_NOSE,  "nose_tip_s",  L"鼻头大小 (3D 整体缩放)",  L"Nose Tip Size (3D)",     -0.35f,  0.30f, UNIT_PCT},
+    {TAB_NOSE,  "nose_w",      L"鼻翼宽度 (鼻侧缩窄)",     L"Nostril Width",          -0.35f,  0.30f, UNIT_PCT},
+    {TAB_NOSE,  "nose_l",      L"鼻长 / 鼻头前翘",         L"Nose Length",            -0.008f, 0.006f, UNIT_MM},
+    {TAB_NOSE,  "nose_u",      L"鼻尖高度 (上翘 / 下垂)",  L"Nose Tip Height",        -0.006f, 0.006f, UNIT_MM},
+    {TAB_NOSE,  "nose_b",      L"鼻梁 / 山根挺度",         L"Nose Bridge Height",     -0.006f, 0.008f, UNIT_MM},
+    {TAB_NOSE,  "nose_bw",     L"鼻梁粗细",                L"Nose Bridge Width",      -0.30f,  0.30f, UNIT_PCT},
 
-    {TAB_LIPS,  "mouth_f",     L"嘴部前突 / 内收 (收嘴突)", L"Mouth Forward / Back",  -0.010f, 0.008f, true},
-    {TAB_LIPS,  "lip_f",       L"嘴唇整体厚薄",            L"Lip Fullness",           -0.35f,  0.30f, false},
-    {TAB_LIPS,  "lip_up",      L"上唇厚薄",                L"Upper Lip Fullness",     -0.35f,  0.30f, false},
-    {TAB_LIPS,  "lip_lo",      L"下唇厚薄",                L"Lower Lip Fullness",     -0.35f,  0.30f, false},
-    {TAB_LIPS,  "mouth_w",     L"嘴巴宽度",                L"Mouth Width",            -0.25f,  0.25f, false},
-    {TAB_LIPS,  "mouth_smile", L"嘴角微笑上扬",            L"Mouth Corner Smile",     -0.005f, 0.007f, true},
+    {TAB_LIPS,  "mouth_f",     L"嘴部前突 / 内收 (收嘴突)", L"Mouth Forward / Back",  -0.010f, 0.008f, UNIT_MM},
+    {TAB_LIPS,  "lip_f",       L"嘴唇整体厚薄",            L"Lip Fullness",           -0.35f,  0.30f, UNIT_PCT},
+    {TAB_LIPS,  "lip_up",      L"上唇厚薄",                L"Upper Lip Fullness",     -0.35f,  0.30f, UNIT_PCT},
+    {TAB_LIPS,  "lip_lo",      L"下唇厚薄",                L"Lower Lip Fullness",     -0.35f,  0.30f, UNIT_PCT},
+    {TAB_LIPS,  "mouth_w",     L"嘴巴宽度",                L"Mouth Width",            -0.25f,  0.25f, UNIT_PCT},
+    {TAB_LIPS,  "mouth_smile", L"嘴角微笑上扬",            L"Mouth Corner Smile",     -0.005f, 0.007f, UNIT_MM},
 
-    {TAB_JAW,   "face_slim",   L"整体脸型宽窄 (瓜子脸)",   L"Face Slim / Wide",       -0.12f,  0.12f, false},
-    {TAB_JAW,   "jaw_w",       L"下颌宽度 (收方腮)",       L"Jaw Width",              -0.012f, 0.012f, true},
-    {TAB_JAW,   "jaw_s",       L"下颌大小",                L"Jaw Size",               -0.12f,  0.12f, false},
-    {TAB_JAW,   "jaw_u",       L"下颌长度",                L"Jaw Length",             -0.008f, 0.008f, true},
-    {TAB_JAW,   "chin_f",      L"下巴前后 (微翘 / 内收)",  L"Chin Forward / Back",    -0.010f, 0.010f, true},
-    {TAB_JAW,   "chin_w",      L"下巴宽度 (变尖 / 变圆)",  L"Chin Width",             -0.35f,  0.30f, false},
-    {TAB_JAW,   "chin_u",      L"下巴高度",                L"Chin Height",            -0.008f, 0.008f, true},
+    {TAB_JAW,   "face_slim",   L"整体脸型宽窄 (瓜子脸)",   L"Face Slim / Wide",       -0.12f,  0.12f, UNIT_PCT},
+    {TAB_JAW,   "jaw_w",       L"下颌宽度 (收方腮)",       L"Jaw Width",              -0.012f, 0.012f, UNIT_MM},
+    {TAB_JAW,   "jaw_s",       L"下颌大小",                L"Jaw Size",               -0.12f,  0.12f, UNIT_PCT},
+    {TAB_JAW,   "jaw_u",       L"下颌长度",                L"Jaw Length",             -0.008f, 0.008f, UNIT_MM},
+    {TAB_JAW,   "chin_f",      L"下巴前后 (微翘 / 内收)",  L"Chin Forward / Back",    -0.010f, 0.010f, UNIT_MM},
+    {TAB_JAW,   "chin_w",      L"下巴宽度 (变尖 / 变圆)",  L"Chin Width",             -0.35f,  0.30f, UNIT_PCT},
+    {TAB_JAW,   "chin_u",      L"下巴高度",                L"Chin Height",            -0.008f, 0.008f, UNIT_MM},
 
-    {TAB_BROW,  "forehead_f",  L"额头饱满度",              L"Forehead Fullness",      -0.006f, 0.008f, true},
-    {TAB_BROW,  "brow_f",      L"眉骨立体度",              L"Brow Ridge Depth",       -0.005f, 0.007f, true},
-    {TAB_BROW,  "brow_u",      L"眉弓高度",                L"Brow Height",            -0.005f, 0.006f, true},
-    {TAB_BROW,  "eye_tilt",    L"眼尾 / 眉尾上扬",         L"Outer Eye Tilt",         -0.004f, 0.005f, true},
-    {TAB_BROW,  "temple_f",    L"太阳穴饱满度",            L"Temple Fullness",        -0.006f, 0.008f, true},
+    {TAB_BROW,  "forehead_f",  L"额头饱满度",              L"Forehead Fullness",      -0.006f, 0.008f, UNIT_MM},
+    {TAB_BROW,  "brow_f",      L"眉骨立体度",              L"Brow Ridge Depth",       -0.005f, 0.007f, UNIT_MM},
+    {TAB_BROW,  "brow_u",      L"眉弓高度",                L"Brow Height",            -0.005f, 0.006f, UNIT_MM},
+    {TAB_BROW,  "eye_tilt",    L"眼尾 / 眉尾上扬",         L"Outer Eye Tilt",         -0.004f, 0.005f, UNIT_MM},
+    {TAB_BROW,  "temple_f",    L"太阳穴饱满度",            L"Temple Fullness",        -0.006f, 0.008f, UNIT_MM},
+
+    {TAB_SKIN,  "skin_tone",   L"全身肤色深浅 (负值变白)", L"Body+Face Skin Tone",    -1.00f,  1.00f, UNIT_PCT},
+    {TAB_SKIN,  "skin_warmth", L"全身肤色冷暖 (负冷正暖)", L"Skin Warmth / Cool",     -1.00f,  1.00f, UNIT_PCT},
+    {TAB_SKIN,  "brow_hue",    L"眉毛颜色 (0=原版, 1~360)",L"Brow Color (0=Off)",      0.0f,  360.0f, UNIT_DEG},
+    {TAB_SKIN,  "brow_light",  L"眉毛明暗 (负深黑正浅柔)", L"Brow Brightness",        -0.50f,  0.50f, UNIT_PCT},
 };
 
 // ---- Logging & Paths ---------------------------------------------------------------------------
@@ -192,6 +228,714 @@ void logf(const char* fmt, ...)
     std::fflush(g_log_file);
 }
 
+// Forward declarations for memory helpers and game base
+bool safe_read(uintptr_t addr, void* dst, size_t n);
+bool safe_write(uintptr_t addr, const void* src, size_t n);
+uintptr_t g_game_base = 0;
+
+// ---- Whole-Body Seamless Gradient Skin Tone + Real-Time 3D Eyebrow Color Engine ----------------
+
+struct SkList {
+    uint32_t cap, count;
+    uint32_t* data;
+};
+using SkSortFn = void (*)(SkList*, SkList*, SkList*, SkList*, uint64_t, uint64_t, uintptr_t*);
+using SkFindFn = uintptr_t (*)(uint32_t);
+using GameAlloc16Fn = uintptr_t (*)(size_t);
+
+SkSortFn      g_orig_sk_sort    = nullptr;
+NativeHandler g_orig_frame_cnt  = nullptr;
+
+uint32_t joaat32(const char* s)
+{
+    uint32_t h = 0;
+    for (; *s; ++s) {
+        unsigned char c = static_cast<unsigned char>(*s);
+        if (c >= 'A' && c <= 'Z') c += 32;
+        h += c;
+        h += (h << 10);
+        h ^= (h >> 6);
+    }
+    h += (h << 3);
+    h ^= (h >> 11);
+    h += (h << 15);
+    return h;
+}
+
+template <typename T>
+bool rd_mem(uintptr_t addr, T& out)
+{
+    return safe_read(addr, &out, sizeof(T));
+}
+
+bool is_readable_mem(uintptr_t addr, size_t n)
+{
+    if (addr < 0x10000) return false;
+    MEMORY_BASIC_INFORMATION m{};
+    if (!VirtualQuery(reinterpret_cast<void*>(addr), &m, sizeof(m))) return false;
+    if (m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    return (addr - reinterpret_cast<uintptr_t>(m.BaseAddress)) + n <= m.RegionSize;
+}
+
+constexpr size_t kSkPre = 0x58, kSkRef = 0x80, kSkLay = 0x60, kSkMat = 0xB0;
+constexpr int kSkZones = 5, kSkKinds = 2, kSkN = kSkZones * kSkKinds;
+constexpr int kSkZMask = 0x17; // zones 0 (head), 1 (upper), 2 (legs), 4 (neck/hands); skip 3 (hair)
+constexpr size_t kSkBlockBytes = 0x10000;
+
+struct SkBlock {
+    uintptr_t rec_base;
+    uint32_t hash[kSkN];
+    uint32_t lay_hash[kSkN];
+    uint32_t mat_hash[kSkN];
+    uint32_t placed;
+    uintptr_t pre[kSkN];
+    alignas(16) uint8_t ref[kSkN][kSkRef];
+    alignas(16) uint8_t lay[kSkN][kSkLay];
+    alignas(16) uint8_t mat[kSkN][kSkMat];
+    alignas(16) uint8_t area[1];
+};
+
+SkBlock* g_skb_mel  = nullptr;
+SkBlock* g_skb_warm = nullptr;
+std::atomic<int> g_want_skin_tone{0};   // -100..100
+std::atomic<int> g_want_skin_warm{0};   // -100..100
+std::atomic<bool> g_skin_dirty{false};
+std::atomic<uint64_t> g_lucia_last_app{0};
+std::atomic<uint64_t> g_lucia_last_tex{0};
+thread_local bool t_sk_rebuilding = false;
+alignas(16) uint8_t g_sk_notex[16]{};
+
+SkBlock* sk_alloc_block_above(uintptr_t rec_base)
+{
+    uintptr_t a = rec_base;
+    MEMORY_BASIC_INFORMATION m{};
+    while (VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m)) == sizeof(m)) {
+        const uintptr_t rb = reinterpret_cast<uintptr_t>(m.BaseAddress);
+        const uintptr_t re = rb + m.RegionSize;
+        if (m.State == MEM_FREE) {
+            const uintptr_t s = (std::max(a, rb) + 0xFFFFull) & ~0xFFFFull;
+            if (s + kSkBlockBytes <= re) {
+                if (void* p = VirtualAlloc(reinterpret_cast<void*>(s), kSkBlockBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))
+                    return static_cast<SkBlock*>(p);
+            }
+        }
+        if (re <= a) break;
+        a = re;
+    }
+    return nullptr;
+}
+
+bool sk_register_one_block(SkBlock*& block, bool warm)
+{
+    static int fail_log_cnt = 0;
+    auto fail = [&](const char* why) {
+        if (fail_log_cnt < 6) {
+            ++fail_log_cnt;
+            logf("skin_register(%s) failed: %s", warm ? "warm" : "mel", why);
+        }
+        return false;
+    };
+    if (!g_game_base) return fail("no game base");
+    uintptr_t base = 0, buckets = 0;
+    uint32_t nb = 0;
+    if (!rd_mem(g_game_base + kRvaSkRecords, base) ||
+        !rd_mem(g_game_base + kRvaSkBuckets, buckets) ||
+        !rd_mem(g_game_base + kRvaSkNBuckets, nb) ||
+        base < 0x10000 || buckets < 0x10000 || nb == 0 || nb > 0x100000)
+        return fail("preset table not ready");
+
+    auto sk_find = reinterpret_cast<SkFindFn>(g_game_base + kRvaSkFind);
+    auto g_alloc = reinterpret_cast<GameAlloc16Fn>(g_game_base + kRvaGameAlloc16);
+
+    const uintptr_t tp = sk_find(kSkTemplateHash);
+    if (!tp || !is_readable_mem(tp, kSkPre)) return fail("template preset not found");
+
+    int8_t slots[29]{};
+    uintptr_t refs = 0;
+    if (!safe_read(tp + 0x18, slots, sizeof(slots)) || slots[12] < 0 ||
+        !rd_mem(tp + 0x40, refs) || !is_readable_mem(refs + size_t(slots[12]) * kSkRef, kSkRef))
+        return fail("template slot 12 missing");
+
+    const uintptr_t tref = refs + size_t(slots[12]) * kSkRef;
+    uintptr_t tlay = 0, tmat = 0;
+    if (!rd_mem(tref + 0x60, tlay) || !is_readable_mem(tlay, kSkLay) ||
+        !rd_mem(tlay + 0x40, tmat) || !is_readable_mem(tmat, kSkMat))
+        return fail("template layer/mat unreadable");
+
+    if (!block) {
+        block = sk_alloc_block_above(base);
+        if (!block) return fail("VirtualAlloc above rec_base failed");
+        std::memset(block, 0, kSkBlockBytes);
+    }
+    SkBlock& B = *block;
+    if (!B.placed || B.rec_base != base) {
+        const uintptr_t area = reinterpret_cast<uintptr_t>(B.area);
+        const uintptr_t end = reinterpret_cast<uintptr_t>(block) + kSkBlockBytes;
+        uintptr_t from = B.placed ? (B.pre[kSkN - 1] + kSkPre) : area;
+        if (from <= base) return fail("block below rec_base");
+        uintptr_t k = (from - base + kSkPre - 1) / kSkPre;
+        uintptr_t first = base + k * kSkPre;
+        for (int i = 0; i < 8 && (first & 7); ++i) first = base + (++k) * kSkPre;
+        if ((first & 7) || first + kSkN * kSkPre > end || k + kSkN > 0xFFFFFFFFull) return fail("no aligned room");
+        for (int i = 0; i < kSkN; ++i) B.pre[i] = first + size_t(i) * kSkPre;
+        B.rec_base = base;
+
+        for (int z = 0; z < kSkZones; ++z) {
+            for (int kind = 0; kind < kSkKinds; ++kind) {
+                const int i = z * kSkKinds + kind;
+                char nm[64]{};
+                std::snprintf(nm, sizeof(nm), "lfs_skin_%s_%d", warm ? (kind ? "cool" : "warm") : (kind ? "light" : "dark"), z);
+                B.hash[i] = joaat32(nm);
+                std::snprintf(nm, sizeof(nm), "lfs_skin_%s_lay_%d", warm ? (kind ? "cool" : "warm") : (kind ? "light" : "dark"), z);
+                B.lay_hash[i] = joaat32(nm);
+                std::snprintf(nm, sizeof(nm), "lfs_skin_%s_mat_%d", warm ? (kind ? "cool" : "warm") : (kind ? "light" : "dark"), z);
+                B.mat_hash[i] = joaat32(nm);
+
+                uint8_t* m = B.mat[i];
+                uint8_t* l = B.lay[i];
+                uint8_t* f = B.ref[i];
+                auto* p = reinterpret_cast<uint8_t*>(B.pre[i]);
+                if (!safe_read(tmat, m, kSkMat) || !safe_read(tlay, l, kSkLay) ||
+                    !safe_read(tref, f, kSkRef) || !safe_read(tp, p, kSkPre))
+                    return false;
+
+                for (int t = 0; t < 3; ++t) { std::memset(m + t * 0x10, 0, 8); m[t * 0x10 + 8] = 0; }
+                const float flush = warm ? (kind ? -0.15f : 0.15f) : 0.f;
+                const float dmel  = warm ? 0.f : (kind ? -0.50f : 0.50f);
+                const float zero = 0.f, one = 1.f;
+                std::memcpy(m + 0x74, &B.mat_hash[i], 4);
+                std::memcpy(m + 0x78, &one, 4);
+                std::memcpy(m + 0x7C, &zero, 4);
+                std::memcpy(m + 0x80, &dmel, 4);
+                std::memcpy(m + 0x84, &zero, 4);
+                std::memcpy(m + 0x88, &flush, 4);
+                std::memcpy(m + 0xA0, &one, 4);
+                m[0xA8] = 4;
+
+                std::memset(l + 0x00, 0, 8);
+                l[0x08] = 0;
+                const uintptr_t mp = reinterpret_cast<uintptr_t>(m);
+                std::memcpy(l + 0x40, &mp, 8);
+                std::memcpy(l + 0x48, &B.lay_hash[i], 4);
+                std::memcpy(l + 0x4C, &B.mat_hash[i], 4);
+                std::memcpy(l + 0x50, &one, 4);
+                l[0x5C] = 4;
+                l[0x5D] = static_cast<uint8_t>(z);
+
+                std::memset(f + 0x18, 0, 8);
+                f[0x20] = 0;
+                const uintptr_t lp = reinterpret_cast<uintptr_t>(l);
+                std::memcpy(f + 0x60, &lp, 8);
+                std::memcpy(f + 0x68, &B.lay_hash[i], 4);
+                std::memcpy(f + 0x6C, &one, 4);
+                const uint8_t slot = warm ? 12 : 13;
+                f[0x74] = slot;
+                f[0x75] = 1;
+
+                std::memset(p + 0x18, 0xFF, 29);
+                p[0x18 + slot] = 0;
+                const uint32_t one_u = 1;
+                std::memcpy(p + 0x38, &one_u, 4);
+                std::memcpy(p + 0x3C, &one_u, 4);
+                const uintptr_t fp = reinterpret_cast<uintptr_t>(f);
+                std::memcpy(p + 0x40, &fp, 8);
+                std::memcpy(p + 0x48, &B.hash[i], 4);
+                p[0x50] = static_cast<uint8_t>(z);
+            }
+        }
+        B.placed = 1;
+    }
+
+    for (int i = 0; i < kSkN; ++i) {
+        if (sk_find(B.hash[i]) == B.pre[i]) continue;
+        const uint64_t k = (B.pre[i] - base) / kSkPre;
+        const uintptr_t node = g_alloc(0x10);
+        if (!node) return false;
+        const uint32_t b = B.hash[i] % nb;
+        uintptr_t head = 0;
+        if (!rd_mem(buckets + size_t(b) * 8, head)) return false;
+        *reinterpret_cast<uint32_t*>(node)     = B.hash[i];
+        *reinterpret_cast<uint32_t*>(node + 4) = static_cast<uint32_t>(k);
+        *reinterpret_cast<uintptr_t*>(node + 8) = head;
+        MemoryBarrier();
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(buckets + size_t(b) * 8), reinterpret_cast<void*>(node));
+        InterlockedIncrement(reinterpret_cast<volatile LONG*>(g_game_base + kRvaSkCount));
+    }
+    logf("skin_register(%s) OK! rec_base=0x%016llX first=0x%016llX",
+         warm ? "warm" : "mel", static_cast<unsigned long long>(base), static_cast<unsigned long long>(B.pre[0]));
+    return true;
+}
+
+bool sk_is_our_hash(uint32_t h)
+{
+    if (!h) return false;
+    for (int i = 0; i < kSkN; ++i) {
+        if ((g_skb_mel && g_skb_mel->hash[i] == h) || (g_skb_warm && g_skb_warm->hash[i] == h))
+            return true;
+    }
+    return false;
+}
+
+void detour_sk_sort(SkList* g, SkList* gp, SkList* p, SkList* o, uint64_t tex, uint64_t model, uintptr_t* out)
+{
+    if (!t_sk_rebuilding && model == kLuciaModelHash && out) {
+        g_lucia_last_tex.store(tex, std::memory_order_relaxed);
+        g_lucia_last_app.store(reinterpret_cast<uintptr_t>(out) - 0x220, std::memory_order_release);
+    }
+    if (model == kLuciaModelHash && p && o && p->data && o->data) {
+        const int tone = g_want_skin_tone.load(std::memory_order_relaxed);
+        const int warm = g_want_skin_warm.load(std::memory_order_relaxed);
+        if ((tone != 0 && g_skb_mel && g_skb_mel->placed) || (warm != 0 && g_skb_warm && g_skb_warm->placed)) {
+            uint32_t add_h[kSkZones * 2]{};
+            uint32_t add_o[kSkZones * 2]{};
+            uint32_t k = 0;
+            for (int z = 0; z < kSkZones; ++z) {
+                if (!(kSkZMask & (1 << z))) continue;
+                if (tone != 0 && g_skb_mel && g_skb_mel->placed) {
+                    add_h[k] = g_skb_mel->hash[z * kSkKinds + (tone < 0 ? 1 : 0)];
+                    add_o[k] = static_cast<uint32_t>(std::abs(tone));
+                    ++k;
+                }
+                if (warm != 0 && g_skb_warm && g_skb_warm->placed) {
+                    add_h[k] = g_skb_warm->hash[z * kSkKinds + (warm < 0 ? 1 : 0)];
+                    add_o[k] = static_cast<uint32_t>(std::abs(warm));
+                    ++k;
+                }
+            }
+            const uint32_t n0 = p->count;
+            const uint32_t cap = std::min(p->cap, o->cap);
+            if (k > 0 && n0 + k <= cap) {
+                if (o->count != n0) {
+                    for (uint32_t i = 0; i < n0; ++i) o->data[i] = 100;
+                    o->count = n0;
+                }
+                if (n0 > 0) {
+                    std::memmove(p->data + k, p->data, size_t(n0) * 4);
+                    std::memmove(o->data + k, o->data, size_t(n0) * 4);
+                }
+                for (uint32_t i = 0; i < k; ++i) {
+                    p->data[i] = add_h[i];
+                    o->data[i] = add_o[i];
+                }
+                p->count = n0 + k;
+                o->count = n0 + k;
+            }
+        }
+    }
+    g_orig_sk_sort(g, gp, p, o, tex, model, out);
+}
+
+uintptr_t get_player_ped_ptr()
+{
+    uintptr_t p = 0;
+    if (g_game_base) rd_mem(g_game_base + kRvaPlayerPed, p);
+    return p;
+}
+
+uint64_t get_ped_model_hash(uintptr_t ent)
+{
+    uintptr_t arch = 0;
+    uint64_t m = 0;
+    return (ent > 0x10000 && rd_mem(ent + 0x20, arch) && arch > 0x10000 && rd_mem(arch + 0x60, m)) ? m : 0;
+}
+
+struct RawPedPool {
+    uintptr_t storage;
+    uint32_t stride;
+    uint32_t capacity;
+    uint32_t used;
+    uint32_t reserved;
+    uintptr_t pages;
+    uint64_t free_head;
+    uintptr_t slots;
+    uint32_t mask;
+    uint32_t padding;
+};
+
+std::vector<uintptr_t> g_cached_lucia_peds;
+uint64_t g_ped_cache_ms = 0;
+
+// Collect ALL live Lucia ped entities (normal player ped AND Mirror/Salon preview clone ped!)
+// Cached for 1.5s so slider drags incur ZERO ped-pool scans / zero stutter!
+const std::vector<uintptr_t>& get_lucia_peds_cached(bool force_refresh = false)
+{
+    const uint64_t now = GetTickCount64();
+    if (!force_refresh && !g_cached_lucia_peds.empty() && (now - g_ped_cache_ms) < 1500ull)
+        return g_cached_lucia_peds;
+    g_ped_cache_ms = now;
+    g_cached_lucia_peds.clear();
+    auto push_unique = [&](uintptr_t p) {
+        if (p < 0x10000 || get_ped_model_hash(p) != kLuciaModelHash) return;
+        for (uintptr_t ex : g_cached_lucia_peds) if (ex == p) return;
+        g_cached_lucia_peds.push_back(p);
+    };
+    push_unique(get_player_ped_ptr());
+    if (!g_game_base) return g_cached_lucia_peds;
+    uintptr_t pp = 0;
+    RawPedPool raw{};
+    if (!rd_mem(g_game_base + kRvaPedPool, pp) || pp < 0x10000 || !safe_read(pp, &raw, sizeof(raw)) ||
+        raw.storage < 0x10000 || raw.slots < 0x10000 || raw.stride < 0x40 || raw.stride > 0x4000 ||
+        !raw.capacity || raw.capacity > 16384 || !raw.mask)
+        return g_cached_lucia_peds;
+    static std::vector<uint32_t> states;
+    states.resize(raw.capacity);
+    if (!safe_read(raw.slots, states.data(), states.size() * 4))
+        return g_cached_lucia_peds;
+    for (size_t i = 0; i < states.size(); ++i) {
+        if ((states[i] & raw.mask) != raw.mask) continue;
+        const uintptr_t p = raw.storage + i * raw.stride;
+        push_unique(p);
+        if (g_cached_lucia_peds.size() >= 8) break;
+    }
+    return g_cached_lucia_peds;
+}
+
+void sk_rebuild_one_ped(uintptr_t ent)
+{
+    uintptr_t h = 0, app = 0;
+    if (!rd_mem(ent + 0x28, h) || h < 0x10000 || !rd_mem(h + 0x150, app) || app < 0x10000) return;
+    uint8_t st = 0;
+    if (!rd_mem(app + 0x3A2, st) || !(st & 2)) return;
+
+    uintptr_t stacks[kSkZones]{};
+    if (!safe_read(app + 0x220, stacks, sizeof(stacks))) return;
+
+    static uint32_t pre[170], op[170], grp[4], gp[4];
+    uint32_t n = 0;
+    for (int z = 0; z < kSkZones; ++z) {
+        const uintptr_t s = stacks[z];
+        if (!s || s < 0x10000) continue;
+        int32_t cnt = 0;
+        if (!rd_mem(s + 0x1D0, cnt) || cnt < 0 || cnt > 29) return;
+        for (int i = 0; i < cnt; ++i) {
+            uintptr_t prec = 0;
+            float ov = 0.f;
+            uint32_t ph = 0;
+            if (!rd_mem(s + size_t(i) * 16, prec) || !rd_mem(s + size_t(i) * 16 + 8, ov) ||
+                prec < 0x10000 || !rd_mem(prec + 0x48, ph) || !std::isfinite(ov))
+                return;
+            if (sk_is_our_hash(ph)) continue;
+            if (n >= 150) return;
+            pre[n] = ph;
+            op[n] = static_cast<uint32_t>(std::lround(std::clamp(ov, 0.f, 1.f) * 100.f));
+            ++n;
+        }
+    }
+
+    uint64_t tex = reinterpret_cast<uint64_t>(&g_sk_notex);
+    if (n > 0) {
+        uint32_t want_n = 0;
+        if (!rd_mem(app + 0x2BC, want_n) || want_n > 4096) return;
+        auto tex_ok = [&](uint64_t t) -> bool {
+            uint32_t tn = 0; uintptr_t d = 0;
+            return t > 0x10000 && rd_mem(t + 4, tn) && tn == want_n && rd_mem(t + 8, d) && (!tn || is_readable_mem(d, size_t(tn) * 4));
+        };
+        uintptr_t c[3]{};
+        if (safe_read((app + 0x317) & ~uintptr_t(0xF), c, sizeof(c)) && c[0] == app && c[1] == ent && c[2] > 0x10000 && tex_ok(c[2] + 0x240))
+            tex = c[2] + 0x240;
+        else if (safe_read((h + 0x9E7) & ~uintptr_t(0xF), c, sizeof(c)) && c[0] == h && c[1] == ent && c[2] > 0x10000 && tex_ok(c[2] + 0x240))
+            tex = c[2] + 0x240;
+        else if (g_lucia_last_app.load(std::memory_order_acquire) == app && tex_ok(g_lucia_last_tex.load(std::memory_order_relaxed)))
+            tex = g_lucia_last_tex.load(std::memory_order_relaxed);
+        else {
+            static int notex_cnt = 0;
+            if (notex_cnt++ < 5)
+                logf("skin_rebuild: tex_of not found (ent=0x%016llX n=%u want_n=%u)",
+                     static_cast<unsigned long long>(ent), n, want_n);
+            return;
+        }
+    }
+
+    SkList P{170, n, pre}, O{170, n, op}, G{4, 0, grp}, GP{4, 0, gp};
+    uintptr_t out[kSkZones]{};
+    t_sk_rebuilding = true;
+    detour_sk_sort(&G, &GP, &P, &O, tex, kLuciaModelHash, out);
+    t_sk_rebuilding = false;
+
+    uintptr_t now_app = 0;
+    if (!rd_mem(h + 0x150, now_app) || now_app != app) return;
+    int swapped = 0;
+    for (int z = 0; z < kSkZones; ++z) {
+        if (!(kSkZMask & (1 << z))) continue;
+        auto* slot = reinterpret_cast<void* volatile*>(app + 0x220 + size_t(z) * 8);
+        if (InterlockedCompareExchangePointer(slot, reinterpret_cast<void*>(out[z]), reinterpret_cast<void*>(stacks[z])) == reinterpret_cast<void*>(stacks[z]))
+            ++swapped;
+    }
+    static int swap_log_cnt = 0;
+    if (swapped > 0 && swap_log_cnt++ < 12)
+        logf("skin_rebuild: ped=0x%016llX swapped %d zones (tone=%d warm=%d)",
+             static_cast<unsigned long long>(ent), swapped, g_want_skin_tone.load(), g_want_skin_warm.load());
+}
+
+void sk_rebuild_lucia_on_script_thread(bool force_refresh_peds = false)
+{
+    if (!g_orig_sk_sort) return;
+    if (!g_skb_mel || !g_skb_mel->placed) sk_register_one_block(g_skb_mel, false);
+    if (!g_skb_warm || !g_skb_warm->placed) sk_register_one_block(g_skb_warm, true);
+    if (!g_skb_mel || !g_skb_mel->placed) return;
+
+    const auto& peds = get_lucia_peds_cached(force_refresh_peds);
+    for (uintptr_t ent : peds)
+        sk_rebuild_one_ped(ent);
+}
+
+// ---- Real-Time 3D Eyebrow Strand Color (pure data, zero hooks) ---------------------------------
+
+struct HcMap { uint32_t rva, node, next, rec; };
+constexpr HcMap kHcRampMap{kRvaHcRamps, 0x110, 0x100, 0x10};
+constexpr HcMap kHcSetMap{kRvaHcSets, 0x28, 0x20, 0x04};
+
+bool g_brow_ready = false;
+uint8_t g_hc_curve[0x50]{};
+uint32_t g_brow_hashes[5]{}; // 4 ramps + 1 set
+uint32_t g_brow_orig_set = 0;
+std::atomic<bool> g_brow_dirty{false};
+std::atomic<float> g_want_brow_hue{0.f};
+std::atomic<float> g_want_brow_light{0.f};
+
+int hc_find_node(const HcMap& m, uint32_t key, uintptr_t& out_node, uintptr_t* out_slot = nullptr)
+{
+    out_node = 0;
+    uintptr_t b = 0; uint32_t n = 0;
+    if (!key || !g_game_base || !rd_mem(g_game_base + m.rva, b) || !rd_mem(g_game_base + m.rva + 8, n) ||
+        b < 0x10000 || (b & 7) || n < 16 || n > 0x100000)
+        return -1;
+    const uintptr_t slot = b + size_t(key % n) * 8;
+    if (out_slot) *out_slot = slot;
+    uintptr_t p = 0;
+    if (!rd_mem(slot, p)) return -1;
+    for (int guard = 0; p && guard < 10000; ++guard) {
+        uint32_t k = 0;
+        if (p < 0x10000 || (p & 7) || !rd_mem(p, k)) return -1;
+        if (k == key) { out_node = p; return 1; }
+        if (!rd_mem(p + m.next, p)) return -1;
+    }
+    return 0;
+}
+
+uint32_t pack_rgba(float r, float g, float b)
+{
+    auto ch = [](float x) -> uint32_t {
+        return static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(std::clamp(x, 0.f, 1.f) * 255.f)), 0, 255));
+    };
+    return ch(r) | (ch(g) << 8) | (ch(b) << 16) | 0xFF000000u;
+}
+
+void hsl_to_rgb(float h_deg, float s, float l, float rgb[3])
+{
+    const float h = std::fmod(std::fmod(h_deg, 360.f) + 360.f, 360.f) / 60.f;
+    const float c = (1.f - std::fabs(2.f * l - 1.f)) * s;
+    const float x = c * (1.f - std::fabs(std::fmod(h, 2.f) - 1.f));
+    const float m = l - c * 0.5f;
+    float r = 0, g = 0, b = 0;
+    if (h < 1) { r = c; g = x; }
+    else if (h < 2) { r = x; g = c; }
+    else if (h < 3) { g = c; b = x; }
+    else if (h < 4) { g = x; b = c; }
+    else if (h < 5) { r = x; b = c; }
+    else { r = c; b = x; }
+    rgb[0] = std::clamp(r + m, 0.02f, 0.96f);
+    rgb[1] = std::clamp(g + m, 0.02f, 0.96f);
+    rgb[2] = std::clamp(b + m, 0.02f, 0.96f);
+}
+
+bool brow_init_tables()
+{
+    if (g_brow_ready) return true;
+    uintptr_t stock = 0;
+    if (hc_find_node(kHcRampMap, kHcStockRamp, stock) != 1) return false;
+    if (!safe_read(stock + kHcRampMap.rec + 0x50, g_hc_curve, sizeof(g_hc_curve))) return false;
+
+    const char* names[5] = {"lfs_brow_r0", "lfs_brow_r1", "lfs_brow_r2", "lfs_brow_r3", "lfs_brow_set"};
+    for (int i = 0; i < 5; ++i) g_brow_hashes[i] = joaat32(names[i]);
+
+    auto g_alloc = reinterpret_cast<GameAlloc16Fn>(g_game_base + kRvaGameAlloc16);
+    auto enter = [&](const HcMap& m, const uint8_t* img) -> bool {
+        uint32_t key = 0; std::memcpy(&key, img, 4);
+        uintptr_t ex = 0, slot = 0;
+        const int f = hc_find_node(m, key, ex, &slot);
+        if (f == 1) return true;
+        if (f < 0 || !slot) return false;
+        const uintptr_t node = g_alloc(m.node);
+        if (!node || (node & 15)) return false;
+        uintptr_t head = 0;
+        if (!rd_mem(slot, head)) return false;
+        if (!safe_write(node, img, m.node) || !safe_write(node + m.next, &head, 8)) return false;
+        MemoryBarrier();
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(slot), reinterpret_cast<void*>(node));
+        return true;
+    };
+
+    for (int r = 0; r < 4; ++r) {
+        alignas(16) uint8_t img[0x110]{};
+        std::memcpy(img, &g_brow_hashes[r], 4);
+        std::memcpy(img + kHcRampMap.rec, &g_brow_hashes[r], 4);
+        std::memcpy(img + kHcRampMap.rec + 0x50, g_hc_curve, sizeof(g_hc_curve));
+        if (!enter(kHcRampMap, img)) return false;
+    }
+    uint8_t simg[0x28]{};
+    std::memcpy(simg, &g_brow_hashes[4], 4);
+    std::memcpy(simg + 4, &g_brow_hashes[4], 4);
+    for (int r = 0; r < 4; ++r) std::memcpy(simg + 8 + size_t(r) * 4, &g_brow_hashes[r], 4);
+    if (!enter(kHcSetMap, simg)) return false;
+
+    g_brow_ready = true;
+    logf("Eyebrow strand color tables ready (set=0x%08X)", g_brow_hashes[4]);
+    return true;
+}
+
+void brow_update_on_script_thread(bool player_only = false)
+{
+    std::vector<uintptr_t> single;
+    const std::vector<uintptr_t>* peds_ptr = nullptr;
+    if (player_only) {
+        const uintptr_t p = get_player_ped_ptr();
+        if (p && get_ped_model_hash(p) == kLuciaModelHash) single.push_back(p);
+        peds_ptr = &single;
+    } else {
+        peds_ptr = &get_lucia_peds_cached(false);
+    }
+    const auto& peds = *peds_ptr;
+    if (peds.empty()) return;
+
+    const float hue = g_want_brow_hue.load(std::memory_order_relaxed);
+    const float light_val = g_want_brow_light.load(std::memory_order_relaxed);
+    const bool enabled = (hue >= 0.5f || std::fabs(light_val) >= 0.005f);
+    if (enabled && !brow_init_tables()) return;
+
+    if (enabled) {
+        const float eff_hue = (hue >= 0.5f) ? hue : 28.0f; // Natural warm dark-brown base when hue=Orig
+        const float sat     = (hue >= 0.5f) ? 0.55f : 0.22f;
+        const float light   = std::clamp(0.24f + light_val * 0.92f, 0.03f, 0.86f);
+        float base_rgb[3]{};
+        hsl_to_rgb(eff_hue, sat, light, base_rgb);
+        const uint32_t avg = pack_rgba(base_rgb[0], base_rgb[1], base_rgb[2]);
+        uint32_t px[16]{};
+        for (int j = 0; j < 16; ++j) {
+            const float mul = 0.78f + 0.35f * (j / 15.f);
+            px[j] = pack_rgba(base_rgb[0] * mul, base_rgb[1] * mul, base_rgb[2] * mul);
+        }
+        float stops[4][4]{};
+        for (int s = 0; s < 4; ++s) {
+            const float mul = 0.80f + 0.30f * (s / 3.f);
+            stops[s][0] = std::clamp(base_rgb[0] * mul, 0.f, 1.f);
+            stops[s][1] = std::clamp(base_rgb[1] * mul, 0.f, 1.f);
+            stops[s][2] = std::clamp(base_rgb[2] * mul, 0.f, 1.f);
+        }
+        for (int r = 0; r < 4; ++r) {
+            uintptr_t node = 0;
+            if (hc_find_node(kHcRampMap, g_brow_hashes[r], node) == 1) {
+                const uintptr_t at = node + kHcRampMap.rec;
+                safe_write(at + 0x10, stops, sizeof(stops));
+                safe_write(at + 0xA0, &avg, 4);
+                safe_write(at + 0xA4, px, sizeof(px));
+            }
+        }
+        uintptr_t snode = 0;
+        if (hc_find_node(kHcSetMap, g_brow_hashes[4], snode) == 1)
+            safe_write(snode + kHcSetMap.rec + 0x14, &avg, 4);
+    }
+
+    uintptr_t gen = 0, ptrs = 0;
+    if (!rd_mem(g_game_base + kRvaHcInstGen, gen) || !rd_mem(g_game_base + kRvaHcInstPtr, ptrs) ||
+        gen < 0x10000 || ptrs < 0x10000) return;
+
+    static int brow_log_cnt = 0;
+    int brow_hits = 0;
+    for (uintptr_t ent : peds) {
+        uintptr_t h = 0, app = 0, pieces = 0, lists = 0;
+        uint32_t n = 0, bits[7]{};
+        if (!rd_mem(ent + 0x28, h) || h < 0x10000 || !rd_mem(h + 0x150, app) || app < 0x10000) continue;
+        if (!rd_mem(app + 0x1C, n) || n > 224 || !rd_mem(app + 0x20, pieces) ||
+            !rd_mem(app + 0xE0, lists) || !safe_read(app + 0x384, bits, sizeof(bits))) continue;
+        if (pieces < 0x10000 || lists < 0x10000) continue;
+
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!((bits[i >> 5] >> (i & 31)) & 1)) continue;
+            uint32_t place = 0;
+            if (!rd_mem(pieces + size_t(i) * 0x110 + 0x1C, place)) continue;
+            struct { uintptr_t p; uint16_t cnt; } L{};
+            if (!safe_read(lists + size_t(i) * 0x10, &L, 10) || !L.cnt || L.cnt > 64 || L.p < 0x10000) continue;
+            // Match all eyebrow strand slots: makeup brows (0x0242A48F), story brows (0x7C50AD43),
+            // brow color (0xBC5D1108 / 0x670E0AE9), generic brows (0xC9469A2B)
+            const bool is_brow = (place == 0x0242A48Fu || place == 0x7C50AD43u || place == kPlaceEyebrows ||
+                                  place == 0x670E0AE9u || place == 0xBC5D1108u);
+            if (!is_brow) continue;
+            uint32_t hs[64]{};
+            if (!safe_read(L.p, hs, size_t(L.cnt) * 4)) continue;
+            for (uint16_t k = 0; k < L.cnt; ++k) {
+                const uint32_t handle = hs[k];
+                if (handle == 0xFFFFFFFFu) continue;
+                const size_t idx = handle & 0xFFFFu;
+                uint32_t gval = 0; uintptr_t inst = 0;
+                if (!rd_mem(gen + idx * 4, gval) || ((gval ^ handle) & 0xFF0000u) ||
+                    !rd_mem(ptrs + idx * 8, inst) || inst < 0x10000 || (inst & 7)) continue;
+                uint32_t cur_set = 0;
+                if (!rd_mem(inst + 0x1F0, cur_set)) continue;
+                if (cur_set && cur_set != g_brow_hashes[4]) g_brow_orig_set = cur_set;
+                const uint32_t want_set = enabled ? g_brow_hashes[4] : g_brow_orig_set;
+                if (want_set && cur_set != want_set) {
+                    safe_write(inst + 0x1F0, &want_set, 4);
+                    ++brow_hits;
+                }
+            }
+        }
+    }
+    if (brow_hits > 0 && brow_log_cnt++ < 10)
+        logf("Updated %d eyebrow strand instance(s) across %zu Lucia ped(s) -> set 0x%08X",
+             brow_hits, peds.size(), enabled ? g_brow_hashes[4] : g_brow_orig_set);
+}
+
+std::atomic<bool> g_panel_open{false};
+uint64_t g_last_skin_apply_ms = 0;
+uint64_t g_last_skin_tick_ms = 0;
+uintptr_t g_last_synced_player_app = 0;
+
+void detour_frame_count(NativeCallContext* c)
+{
+    g_orig_frame_cnt(c);
+    const uint64_t now = GetTickCount64();
+    // 1. Live slider drag updates (only runs while actually dragging sliders)
+    if (g_skin_dirty.load(std::memory_order_relaxed) && (now - g_last_skin_apply_ms) >= 65ull) {
+        g_skin_dirty.store(false, std::memory_order_relaxed);
+        g_last_skin_apply_ms = now;
+        sk_rebuild_lucia_on_script_thread(false);
+    }
+    if (g_brow_dirty.exchange(false, std::memory_order_relaxed)) {
+        brow_update_on_script_thread(false);
+    }
+    // 2. Ultra-lightweight background check (every 2s): NEVER scans ped pool or rebuilds skin
+    //    unless Lucia's appearance object actually changed (e.g. initial load / clothes swap).
+    //    During normal gameplay this does ~3 pointer reads (< 0.001 ms) = ZERO stutter!
+    if (now - g_last_skin_tick_ms >= 2000ull) {
+        g_last_skin_tick_ms = now;
+        const bool want_skin = (g_want_skin_tone.load(std::memory_order_relaxed) != 0 ||
+                                g_want_skin_warm.load(std::memory_order_relaxed) != 0);
+        const bool want_brow = (g_want_brow_hue.load(std::memory_order_relaxed) >= 0.5f ||
+                                std::fabs(g_want_brow_light.load(std::memory_order_relaxed)) >= 0.005f);
+        if (!want_skin && !want_brow) return;
+
+        if (g_panel_open.load(std::memory_order_relaxed)) {
+            // UI is open (e.g. inside Mirror): refresh clone cache lazily
+            get_lucia_peds_cached(true);
+            if (want_brow) brow_update_on_script_thread(false);
+            return;
+        }
+        // Normal gameplay (UI closed): NO ped-pool scan, NO periodic skin GPU rebuild!
+        const uintptr_t ent = get_player_ped_ptr();
+        if (ent && get_ped_model_hash(ent) == kLuciaModelHash) {
+            uintptr_t h = 0, app = 0;
+            if (rd_mem(ent + 0x28, h) && h > 0x10000 && rd_mem(h + 0x150, app) && app > 0x10000) {
+                if (want_skin && app != g_last_synced_player_app) {
+                    g_last_synced_player_app = app;
+                    sk_rebuild_one_ped(ent);
+                }
+            }
+            if (want_brow) brow_update_on_script_thread(true);
+        }
+    }
+}
+
 // ---- Multi-Layer Input Blocker (XInput + XInputEx + RawInput HID + GTA VI PAD natives) ---------
 
 using XInputGetStateFn = DWORD (WINAPI*)(DWORD, XINPUT_STATE*);
@@ -209,7 +953,6 @@ NativeHandler g_orig_pad_just_released = nullptr;
 NativeHandler g_orig_pad_normal        = nullptr;
 NativeHandler g_orig_pad_value         = nullptr;
 
-std::atomic<bool> g_panel_open{false};
 std::atomic<uint64_t> g_suppress_game_until_ms{0};
 
 void sanitize_for_game(XINPUT_STATE* st)
@@ -366,6 +1109,15 @@ void install_pad_native_hooks(uintptr_t base)
     hook_rva(kRvaPadIsJustReleased,   "PAD::IS_CONTROL_JUST_RELEASED", reinterpret_cast<void*>(&detour_pad_just_released), &g_orig_pad_just_released);
     hook_rva(kRvaPadGetControlNormal, "PAD::GET_CONTROL_NORMAL",       reinterpret_cast<void*>(&detour_pad_normal),        &g_orig_pad_normal);
     hook_rva(kRvaPadGetControlValue,  "PAD::GET_CONTROL_VALUE",        reinterpret_cast<void*>(&detour_pad_value),         &g_orig_pad_value);
+    hook_rva(kRvaGetFrameCount,       "MISC::GET_FRAME_COUNT",         reinterpret_cast<void*>(&detour_frame_count),       &g_orig_frame_cnt);
+
+    void* sk_target = reinterpret_cast<void*>(base + kRvaSkSort);
+    void* sk_tr = nullptr;
+    if (MH_CreateHook(sk_target, reinterpret_cast<void*>(&detour_sk_sort), &sk_tr) == MH_OK &&
+        MH_EnableHook(sk_target) == MH_OK && sk_tr) {
+        g_orig_sk_sort = reinterpret_cast<SkSortFn>(sk_tr);
+        logf("Hooked skin_sort (0x%08X) for seamless whole-body skin tone", kRvaSkSort);
+    }
 }
 
 // ---- Safe Memory Helpers -----------------------------------------------------------------------
@@ -424,8 +1176,6 @@ uintptr_t find_game_image()
 }
 
 // ---- VODKA / Larp GPU Vertex Refresh -----------------------------------------------------------
-
-uintptr_t g_game_base = 0;
 
 namespace gpu_refresh {
 
@@ -995,6 +1745,29 @@ void section_for_slot(int slot, wchar_t* out, size_t cap)
     else wcscpy(out, L"Slot3");
 }
 
+void sync_appearance_targets_from_vals()
+{
+    float st = 0, sw = 0, bh = 0, bl = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        st = g_vals[SL_SKIN_TONE];
+        sw = g_vals[SL_SKIN_WARMTH];
+        bh = g_vals[SL_BROW_HUE];
+        bl = g_vals[SL_BROW_LIGHT];
+    }
+    const int nst = std::clamp(static_cast<int>(std::lround(st * 100.f)), -100, 100);
+    const int nsw = std::clamp(static_cast<int>(std::lround(sw * 100.f)), -100, 100);
+    if (g_want_skin_tone.exchange(nst, std::memory_order_relaxed) != nst ||
+        g_want_skin_warm.exchange(nsw, std::memory_order_relaxed) != nsw) {
+        g_skin_dirty.store(true, std::memory_order_relaxed);
+    }
+    const float prev_bh = g_want_brow_hue.exchange(bh, std::memory_order_relaxed);
+    const float prev_bl = g_want_brow_light.exchange(bl, std::memory_order_relaxed);
+    if (prev_bh != bh || prev_bl != bl) {
+        g_brow_dirty.store(true, std::memory_order_relaxed);
+    }
+}
+
 bool load_slot_from_ini(int slot)
 {
     wchar_t sec[32]{}, probe[32]{};
@@ -1010,15 +1783,18 @@ bool load_slot_from_ini(int slot)
             return false;
         }
     }
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    for (int i = 0; i < SL_COUNT; ++i) {
-        wchar_t key[64]{}, buf[64]{};
-        MultiByteToWideChar(CP_UTF8, 0, kSliders[i].key, -1, key, 64);
-        GetPrivateProfileStringW(use_sec, key, L"0", buf, 64, g_ini_path);
-        g_vals[i] = std::clamp(static_cast<float>(_wtof(buf)), kSliders[i].lo, kSliders[i].hi);
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        for (int i = 0; i < SL_COUNT; ++i) {
+            wchar_t key[64]{}, buf[64]{};
+            MultiByteToWideChar(CP_UTF8, 0, kSliders[i].key, -1, key, 64);
+            GetPrivateProfileStringW(use_sec, key, L"0", buf, 64, g_ini_path);
+            g_vals[i] = std::clamp(static_cast<float>(_wtof(buf)), kSliders[i].lo, kSliders[i].hi);
+        }
+        g_active_slot = slot;
     }
-    g_active_slot = slot;
     g_dirty.store(true, std::memory_order_relaxed);
+    sync_appearance_targets_from_vals();
     return true;
 }
 
@@ -1056,7 +1832,7 @@ void load_initial_ini()
 
 bool any_nonzero(const float v[SL_COUNT])
 {
-    for (int i = 0; i < SL_COUNT; ++i)
+    for (int i = 0; i < SL_SKIN_TONE; ++i)
         if (std::fabs(v[i]) > 1e-6f) return true;
     return false;
 }
@@ -1195,7 +1971,7 @@ enum BtnAction {
     ACT_NONE = 0,
     ACT_CLOSE,
     ACT_LANG,
-    ACT_TAB0, ACT_TAB1, ACT_TAB2, ACT_TAB3, ACT_TAB4,
+    ACT_TAB0, ACT_TAB1, ACT_TAB2, ACT_TAB3, ACT_TAB4, ACT_TAB5,
     ACT_SLOT1, ACT_SLOT2, ACT_SLOT3,
     ACT_RESTORE_SLOT,
     ACT_RESET_ALL,
@@ -1262,15 +2038,26 @@ void set_toast(const wchar_t* msg)
 
 void format_val(int id, float v, wchar_t* buf, size_t cap)
 {
-    if (kSliders[id].is_mm)
+    if (kSliders[id].unit == UNIT_MM)
         swprintf(buf, cap, L"%+.1fmm", v * 1000.f);
-    else
+    else if (kSliders[id].unit == UNIT_DEG) {
+        if (v < 0.5f) wcscpy(buf, g_lang_en ? L"Off" : L"原版");
+        else swprintf(buf, cap, L"%.0f°", v);
+    } else if (kSliders[id].unit == UNIT_IDX) {
+        const int idx = static_cast<int>(std::lround(v));
+        if (idx <= 0) wcscpy(buf, g_lang_en ? L"Orig" : L"原版");
+        else swprintf(buf, cap, L"#%d", idx);
+    } else
         swprintf(buf, cap, L"%+.0f%%", v * 100.f);
 }
 
 float step_size_for(int id)
 {
-    return kSliders[id].is_mm ? 0.0002f : 0.01f;
+    if (kSliders[id].unit == UNIT_MM) return 0.0002f;
+    if (kSliders[id].unit == UNIT_DEG) return 5.0f;
+    if (kSliders[id].unit == UNIT_IDX) return 1.0f;
+    if (id == SL_SKIN_TONE || id == SL_SKIN_WARMTH) return 0.02f;
+    return 0.01f;
 }
 
 void step_slider(int row_idx, int dir)
@@ -1281,10 +2068,12 @@ void step_slider(int row_idx, int dir)
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         float v = g_vals[id] + dir * st;
-        if (std::fabs(v) < st * 0.4f) v = 0.f;
+        if (kSliders[id].unit == UNIT_IDX) v = std::round(v);
+        else if (kSliders[id].unit != UNIT_DEG && std::fabs(v) < st * 0.4f) v = 0.f;
         g_vals[id] = std::clamp(v, kSliders[id].lo, kSliders[id].hi);
     }
-    g_dirty.store(true, std::memory_order_relaxed);
+    if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
+    else g_dirty.store(true, std::memory_order_relaxed);
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -1350,8 +2139,8 @@ void rebuild_layout()
     g_buttons.push_back({{kWinW - 46,  11, kWinW - 14,  41}, ACT_CLOSE, L"×", false, false});
     g_grid.push_back({-1, {ACT_LANG}});
 
-    // Row 1: 5 Category Tabs directly below header (y = 64..102)
-    const int ty = 64, th = 38, tw = 118, tgap = 7;
+    // Row 1: 6 Category Tabs directly below header (y = 64..102)
+    const int ty = 64, th = 38, tw = 98, tgap = 6;
     std::vector<int> tab_acts;
     for (int t = 0; t < TAB_COUNT; ++t) {
         int x0 = 20 + t * (tw + tgap);
@@ -1441,7 +2230,7 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     SelectObject(hdc, g_f_title);
     SetTextColor(hdc, kColText);
     RECT title_rc{34, 10, kWinW - 234, 42};
-    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v8", L"Lucia 3D Face Sculptor  v8"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v16", L"Lucia 3D Face Sculptor  v16"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, g_f_sub);
     SetTextColor(hdc, kColSubText);
@@ -1627,13 +2416,18 @@ void update_slider_from_x(int row_idx, int mx)
     const int id = r.slider_id;
     const float t = std::clamp(static_cast<float>(mx - r.track_rc.left) / std::max<int>(1, r.track_rc.right - r.track_rc.left), 0.f, 1.f);
     float v = kSliders[id].lo + t * (kSliders[id].hi - kSliders[id].lo);
-    const float span = kSliders[id].hi - kSliders[id].lo;
-    if (std::fabs(v) < span * 0.015f) v = 0.f;
+    if (kSliders[id].unit == UNIT_IDX) {
+        v = std::round(v);
+    } else if (kSliders[id].unit != UNIT_DEG) {
+        const float span = kSliders[id].hi - kSliders[id].lo;
+        if (std::fabs(v) < span * 0.015f) v = 0.f;
+    }
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         g_vals[id] = v;
     }
-    g_dirty.store(true, std::memory_order_relaxed);
+    if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
+    else g_dirty.store(true, std::memory_order_relaxed);
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -1644,6 +2438,7 @@ void reset_all_to_vanilla()
         std::memset(g_vals, 0, sizeof(g_vals));
     }
     g_dirty.store(true, std::memory_order_relaxed);
+    sync_appearance_targets_from_vals();
     set_toast(tr(L"已恢复全部原版", L"Reset all sliders to vanilla"));
 }
 
@@ -1689,7 +2484,7 @@ void handle_button(int act)
         WritePrivateProfileStringW(L"General", L"Lang", g_lang_en ? L"en" : L"zh", g_ini_path);
         rebuild_layout();
         InvalidateRect(g_hwnd, nullptr, FALSE);
-    } else if (act >= ACT_TAB0 && act <= ACT_TAB4) {
+    } else if (act >= ACT_TAB0 && act <= ACT_TAB5) {
         g_cur_tab = act - ACT_TAB0;
         rebuild_layout();
         InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1994,11 +2789,13 @@ DWORD WINAPI ui_thread(LPVOID param)
                 if (rising & XINPUT_GAMEPAD_X) {
                     const int sl = focused_slider_row();
                     if (sl >= 0 && sl < static_cast<int>(g_rows.size())) {
+                        const int sid = g_rows[sl].slider_id;
                         {
                             std::lock_guard<std::mutex> lock(g_state_mutex);
-                            g_vals[g_rows[sl].slider_id] = 0.f;
+                            g_vals[sid] = 0.f;
                         }
-                        g_dirty.store(true, std::memory_order_relaxed);
+                        if (sid >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
+                        else g_dirty.store(true, std::memory_order_relaxed);
                         set_toast(tr(L"已归零当前滑条 (X)", L"Slider reset to 0 (X)"));
                     }
                 }
@@ -2016,7 +2813,7 @@ DWORD WINAPI worker_thread(LPVOID param)
 {
     HMODULE self = reinterpret_cast<HMODULE>(param);
     init_paths(self);
-    logf("LuciaFaceSculpt v8 studio DLL started (clean layout, explicit triggers only, multi-layer input blocker)");
+    logf("LuciaFaceSculpt v16 studio DLL started (zero-stutter gameplay: no periodic ped-pool scan or skin GPU rebuild)");
 
     load_initial_ini();
     install_xinput_hooks();

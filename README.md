@@ -14,17 +14,18 @@ A lightweight, **standalone real-time 3D face sculpting mod** built for the **GT
 
 ## ✨ Features
 
-- **Real-Time 3D Head Mesh Sculpting (29 Sliders across 5 Categories)**
+- **Real-Time 3D Head Mesh Sculpting & Appearance (33 Sliders across 6 Categories)**
   - **Cheeks**: Cheek Fullness (fills hollow cheeks when lean/fit), Nasolabial Fill, Apple Cheeks, Cheekbones Out/In, Cheekbone Height
   - **Nose**: **3D Spherical Nose Tip Size**, Nostril Width, Nose Length, Nose Tip Height, Nose Bridge Height, Nose Bridge Width
   - **Lips**: Mouth Forward/Back (reduces mouth protrusion), Lip Fullness, Upper Lip, Lower Lip, Mouth Width, Mouth Corner Smile
   - **Jaw & Chin**: Face Slim/Wide, Jaw Width, Jaw Size, Jaw Length, Chin Forward/Back, Chin Width, Chin Height
   - **Brow & Eye**: Forehead Fullness, Brow Ridge Depth, Brow Height, Outer Eye Tilt (eyeball-safe), Temple Fullness
+  - **Skin / Color**: **Seamless Whole-Body Skin Tone & Warmth** (unified face/neck/body/legs gradient shader, no neck seam) + **Real-Time 3D Eyebrow Color & Independent Brightness** (updates live in both gameplay and the Mirror)
 - **100% Standalone & Save-Safe**
   - Drop a single `LuciaFaceSculpt.dll` into `vodka\mods\`—no VISE, no RPF conflicts, no save file modifications.
   - Preserves all vanilla facial expressions, speech animations, and body fitness/weight mechanics.
-- **Zero FPS Overhead**
-  - Does not hook DX12/Vulkan rendering. Vertex recalculation (~0.5 ms for 8,983 vertices) only runs when you adjust a slider or reload Lucia's head, then pushes directly to VODKA's GPU buffer.
+- **Zero FPS Overhead & Zero Stutter**
+  - Does not hook DX12/Vulkan rendering. Vertex recalculation (~0.5 ms for 8,983 vertices) and skin/brow updates only run when you drag a slider or when Lucia's appearance reloads—no periodic ped-pool scans or background GPU rebuilds during normal gameplay.
 - **Modern Bilingual Overlay + Full Gamepad Support**
   - Toggle anytime with **`F6`** (keyboard) or **`RB + D-Pad Down`** (Xbox/XInput controller).
   - One-click **`EN / 中文`** UI switch in the title bar.
@@ -86,7 +87,7 @@ Pushing a Git tag matching `v*` (e.g. `git tag v1.0.0 && git push origin v1.0.0`
 
 ## 🙏 Credits & Acknowledgments
 
-- **[Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor)** (GPL-3.0) — Research and documentation of GTA VI 1.0.2.1's LOD0 head mesh memory layout (`0x4042` vertex stream encoding) and VODKA GPU vertex-range refresh mechanism.
+- **[Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor)** (GPL-3.0) — Research and documentation of GTA VI 1.0.2.1's LOD0 head mesh layout (`0x4042` vertex stream), whole-body skin LUT shader presets, strand hair color tables, and VODKA GPU vertex-range refresh mechanism.
 - **[TsudaKageyu/minhook](https://github.com/TsudaKageyu/minhook)** (BSD-2-Clause) — Minimalistic x86/x64 API hooking library.
 
 ---
