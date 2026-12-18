@@ -1,0 +1,11 @@
+{
+  "author": "hhcwjss",
+  "build": "1.0.2.1",
+  "description": "Clean bare skin for Lucia: removes blemishes/moles, under-eye dark circles, nasolabial dark shadows, and vanilla smoky eyeshadow while keeping natural vanilla skin tone and seamless neck transition.",
+  "files": [
+    "data/ttdb/peds/ttdb_peds_0_3.ttpf/953715153d75447c.png",
+    "data/ttdb/peds/ttdb_peds_2_3.ttpf/8edb5664da38c47e.png"
+  ],
+  "name": "lucia-clean-skin",
+  "version": "1.2.1"
+}

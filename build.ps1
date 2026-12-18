@@ -89,6 +89,9 @@ Copy-Item $OutDll $Stage
 Copy-Item (Join-Path $Root "README.md") $Stage
 Copy-Item (Join-Path $Root "README.zh-CN.md") $Stage
 Copy-Item (Join-Path $Root "LICENSE") $Stage
+if (Test-Path (Join-Path $Root "optional")) {
+    Copy-Item (Join-Path $Root "optional") (Join-Path $Stage "optional") -Recurse -Force
+}
 
 $ZipPath = Join-Path $DistDir "LuciaFaceSculpt-$Version.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }

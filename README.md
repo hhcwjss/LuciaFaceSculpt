@@ -47,6 +47,17 @@ A lightweight, **standalone real-time 3D face sculpting mod** built for the **GT
 3. Launch the game in **Borderless Windowed** mode (recommended so the floating overlay displays cleanly on top of the game).
 4. Once Lucia is loaded in-game, press **`F6`** or **`RB + D-Pad Down`** to open the sculptor.
 
+### Optional: Clean Bare Skin Texture Pack (`optional/lucia-clean-skin`)
+Included in the release ZIP and repo (`optional/lucia-clean-skin/`), this lightweight `vicerpf` texture package cleans up Lucia's base face texture while **keeping her exact vanilla skin tone and seamless neck transition** (so you have full control via Tab 6's whole-body skin tone sliders, and all Mirror makeup layers cleanly on top):
+- Removes baked blemishes/moles, under-eye dark circles, nose-side & nasolabial dark shadows (via high/low frequency separation preserving fine skin pores)
+- Removes vanilla smoky eyeshadow (leaving only a subtle thin natural upper lashline)
+- Smooths nasolabial fold normal map
+
+Install with [vicerpf](https://github.com/vicerpf/vicerpf) (`--layer vodka`):
+```powershell
+vicerpf.exe --layer vodka mod install "<path-to>\optional\lucia-clean-skin" "<your-gta6-game-folder>" --mods "<your-vodka-folder>\mods"
+```
+
 > **Tested Build**: GTA VI VODKA version (`1.0.2.1`, `SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`). Other versions may require minor offset/signature updates using the open-source code (easily adjustable with AI).
 
 ---
