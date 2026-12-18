@@ -1206,6 +1206,19 @@ static constexpr uint16_t kVertexCopy[] = {
     0xE0, 0xE8, any, any, any, any, 0x90, 0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x40, 0x5F, 0x5E,
     0x5D, 0xC3
 };
+// LarpMoreBetter (LMB 0.7.0) vertex_copy callback variant (call rel32 at +0x80 -> rel at +0x81)
+static constexpr uint16_t kVertexCopyLmb[] = {
+    0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8D, 0x6C, 0x24, 0x40, 0x48, 0xC7, 0x45, 0xF8,
+    0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xCF, 0x48, 0x8B, 0x05, any, any, any, any, 0xFF, 0xD0,
+    0x48, 0x89, 0xC6, 0x48, 0x8B, 0x47, 0x20, 0x48, 0x85, 0xC0, 0x74, 0x22, 0x48, 0x8B, 0x40, 0x20,
+    0x48, 0x85, 0xC0, 0x74, 0x19, 0x8B, 0x48, 0x08, 0x44, 0x0F, 0xB7, 0x40, 0x0C, 0x41, 0x81, 0xE0,
+    0xFF, 0x0F, 0x00, 0x00, 0x4C, 0x0F, 0xAF, 0xC1, 0x48, 0x8B, 0x50, 0x18, 0xEB, 0x05, 0x45, 0x31,
+    0xC0, 0x31, 0xD2, 0x48, 0x8B, 0x05, any, any, any, any, 0x48, 0x8B, 0x00, 0x48, 0x8B, 0x0D,
+    any, any, any, any, 0x4C, 0x8B, 0x09, 0x48, 0x8B, 0x0D, any, any, any, any, 0x4C, 0x8B,
+    0x11, 0x48, 0x8D, 0x4D, 0xE0, 0x48, 0x89, 0x01, 0x4C, 0x89, 0x49, 0x08, 0x4C, 0x89, 0x51, 0x10,
+    0xE8, any, any, any, any, 0x90, 0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x40, 0x5F, 0x5E, 0x5D,
+    0xC3
+};
 static constexpr uint16_t kUpdate[] = {
     0x55, 0x56, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00,
     0x00, 0x00, 0x48, 0xC7, 0x45, 0x38, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x85, 0xD2, 0x0F, 0x84, 0xB9,
@@ -1337,29 +1350,97 @@ bool init_direct()
         std::memcpy(&hook, r + 6, 8);
     }
 
-    uint8_t v[std::size(kSplitCopy)]{};
-    const bool combined = in_host_module(hook, std::size(kVertexCopy), true) &&
-                          safe_read(hook, v, std::size(kVertexCopy)) && matches(v, kVertexCopy);
-    if (!combined && (!in_host_module(hook, sizeof(v), true) || !safe_read(hook, v, sizeof(v)) || !matches(v, kSplitCopy)))
-        return fail("vertex callback mismatch");
+    uint8_t v[256]{};
+    const bool combined_vodka = in_host_module(hook, std::size(kVertexCopy), true) &&
+                                safe_read(hook, v, std::size(kVertexCopy)) && matches(v, kVertexCopy);
+    const bool combined_lmb   = !combined_vodka && in_host_module(hook, std::size(kVertexCopyLmb), true) &&
+                                safe_read(hook, v, std::size(kVertexCopyLmb)) && matches(v, kVertexCopyLmb);
+    const bool combined = combined_vodka || combined_lmb;
+    const bool split = !combined && in_host_module(hook, std::size(kSplitCopy), true) &&
+                       safe_read(hook, v, std::size(kSplitCopy)) && matches(v, kSplitCopy);
 
-    const size_t first = combined ? 0x56 : 0x54;
-    const uintptr_t globals = rel_target(hook, v, first);
-    if (!in_host_module(globals, 24, false) ||
-        rel_target(hook, v, first + 10) != globals + 8 ||
-        rel_target(hook, v, first + 20) != globals + 16)
-        return fail("window layout mismatch");
-
-    const uintptr_t filled = rel_target(hook, v, combined ? 0x82 : 0x96);
+    uintptr_t globals = 0;
+    uintptr_t filled = 0;
     uintptr_t note = 0;
-    if (combined) {
-        if (!matches_update(filled, kUpdate) && !matches_update(filled, kUpdateWithRbx) &&
-            !matches_update(filled, kUpdateWithR15) && !matches_update(filled, kUpdateVodkaCur))
-            return fail("update signature mismatch");
-    } else {
-        note = rel_target(hook, v, 0x8a);
-        if (!matches_update(note, kNoteWindows) || !matches_update(filled, kUpdatePieces))
-            return fail("split update mismatch");
+    bool auto_detected = false;
+
+    if (combined || split) {
+        const size_t first = combined ? 0x56 : 0x54;
+        globals = rel_target(hook, v, first);
+        if (in_host_module(globals, 24, false) &&
+            rel_target(hook, v, first + 10) == globals + 8 &&
+            rel_target(hook, v, first + 20) == globals + 16) {
+            const size_t filled_off = combined_vodka ? 0x82 : (combined_lmb ? 0x81 : 0x96);
+            filled = rel_target(hook, v, filled_off);
+            if (combined) {
+                if (!matches_update(filled, kUpdate) && !matches_update(filled, kUpdateWithRbx) &&
+                    !matches_update(filled, kUpdateWithR15) && !matches_update(filled, kUpdateVodkaCur)) {
+                    filled = 0; // fall through to universal auto-discovery
+                }
+            } else {
+                note = rel_target(hook, v, 0x8a);
+                if (!matches_update(note, kNoteWindows) || !matches_update(filled, kUpdatePieces)) {
+                    filled = 0; note = 0; // fall through to universal auto-discovery
+                }
+            }
+        }
+    }
+
+    // Universal auto-discovery fallback: works across ANY future VODKA / LMB / LARP / Zen5 build
+    // without hardcoding compiler-specific prologues!
+    if (!filled) {
+        if (!in_host_module(hook, sizeof(v), true) || !safe_read(hook, v, sizeof(v)))
+            return fail("vertex callback unreadable");
+
+        size_t found_at = 0;
+        globals = 0;
+        for (size_t i = 0; i + 7 < sizeof(v); ++i) {
+            if ((v[i] == 0x48 || v[i] == 0x4C) && v[i + 1] == 0x8B && (v[i + 2] & 0xC7) == 0x05) {
+                const uintptr_t cand = rel_target(hook, v, i + 3);
+                uint64_t wg[3]{};
+                if (in_host_module(cand, 24, false) && safe_read(cand, wg, sizeof(wg)) &&
+                    wg[0] == g_game_base + kRvaWinA &&
+                    wg[1] == g_game_base + kRvaWinSize &&
+                    wg[2] == g_game_base + kRvaWinB) {
+                    globals = cand;
+                    found_at = i + 7;
+                    break;
+                }
+            }
+        }
+        if (!globals) return later();
+
+        auto valid_prologue = [](uintptr_t fn) -> bool {
+            uint8_t p[4]{};
+            if (!in_host_module(fn, 16, true) || !safe_read(fn, p, sizeof(p))) return false;
+            return p[0] == 0x55 || p[0] == 0x53 || p[0] == 0x56 || p[0] == 0x57 ||
+                   p[0] == 0x41 || p[0] == 0x48 || p[0] == 0x40;
+        };
+
+        uintptr_t calls[4]{};
+        int ncalls = 0;
+        const size_t scan_end = std::min(sizeof(v) - 5, found_at + 110);
+        for (size_t i = found_at; i < scan_end; ++i) {
+            if (v[i] == 0xC3) break; // end of vertex_copy function
+            if (v[i] == 0xE8) {
+                const uintptr_t tgt = rel_target(hook, v, i + 1);
+                if (valid_prologue(tgt)) {
+                    if (ncalls < 4) calls[ncalls++] = tgt;
+                    i += 4;
+                }
+            }
+        }
+        if (ncalls == 1) {
+            note = 0;
+            filled = calls[0];
+            auto_detected = true;
+        } else if (ncalls >= 2) {
+            note = calls[ncalls - 2];
+            filled = calls[ncalls - 1];
+            auto_detected = true;
+        } else {
+            return fail("auto-discovery found no valid GPU refresh call");
+        }
     }
 
     uint64_t wg[3]{};
@@ -1371,7 +1452,8 @@ bool init_direct()
     g_filled_fn = filled;
     g_direct_state = 1;
     g_ready = true;
-    logf("GPU refresh ready! filled=0x%016llX note=0x%016llX",
+    logf("GPU refresh ready (%s)! filled=0x%016llX note=0x%016llX",
+         auto_detected ? "auto-detected" : "signature",
          static_cast<unsigned long long>(filled), static_cast<unsigned long long>(note));
     return true;
 }

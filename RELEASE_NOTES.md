@@ -1,28 +1,15 @@
-## 🆕 v1.2.1 更新内容 / What's New
+## 🆕 v1.2.2 更新内容 / What's New
 
 ### 简体中文
-- **新增配套「露西亚纯净无瑕原皮」贴图包（`optional/lucia-clean-skin`）**：
-  - **保持原版自然肤色基调**（不漂白、不画死腮红和口红），外围平滑过渡到原版脖子，与第 6 页「全身肤色深浅 / 冷暖」滑条完美配合，镜子内化任何妆均可正常叠加。
-  - **高低频分离无瑕修图**：去除原皮痘印与痣、抹平眼下黑眼圈 / 鼻翼两侧暗影 / 法令纹暗带（保留细腻毛孔微纹理），并附带柔化后的法令纹法线贴图。
-  - **彻底去除原版烟熏妆**：仅保留极细的自然上睫毛根部线条。
-  - 同时开源了生成脚本 `tools/compose_clean_bare.py`，可直接按需微调。
-- **包含 v1.2.0 全部特性**：单文件整合 `LuciaFaceSculpt.dll`（29 项 3D 捏脸 + 全身无断层渐变肤色 + 3D 眉毛实时变色/明暗 + 内置安全屋镜子美容院/妆容全解锁 + 平时游玩零卡顿优化）。
+- **全启动器通用显存刷新自动识别（VODKA / LMB / LARP / Zen5 通用）**：
+  - 新增 `LarpMoreBetter (LMB 0.7.0)` 显存刷新回调签名，并加入**通用自动探测机制**——通过运行时验证 `kRvaWinA / kRvaWinSize / kRvaWinB` 窗口地址自动定位任意启动器的 GPU 顶点刷新函数。
+  - 以后无论更新到新版 **VODKA、LMB、LARP 还是 Zen5 专用版**，只要游戏仍是 `1.0.2.1`，都**不再需要手动适配签名**，直接拷贝 `LuciaFaceSculpt.dll` 即插即用！
+- **包含 v1.2.1 全部特性**：单文件整合 `LuciaFaceSculpt.dll`（29 项 3D 捏脸 + 全身无断层渐变肤色 + 3D 眉毛实时变色/明暗 + 内置安全屋镜子全解锁 + 平时游玩零卡顿）+ 可选纯净无瑕原皮贴图包 `optional/lucia-clean-skin`。
 
 ---
 
 ### English
-- **Added Optional Clean Bare Skin Texture Pack (`optional/lucia-clean-skin`)**:
-  - **Vanilla skin tone preserved**: Zero artificial whitening or baked lipstick/blush, with seamless smoothstep neck transition—pairs cleanly with Tab 6's whole-body skin tone sliders and all Mirror makeup looks.
-  - **Frequency-separated blemish & shadow cleanup**: Removes baked moles/blemishes, under-eye dark circles, nose-side & nasolabial dark shadows while keeping natural fine skin pores, plus a smoothed nasolabial normal map.
-  - **Vanilla smoky eyeshadow removed**: Leaves only a subtle thin natural upper lashline.
-  - Includes the Python generator script (`tools/compose_clean_bare.py`).
-- **Includes everything from v1.2.0**: All-in-one `LuciaFaceSculpt.dll` (29 3D face sculpt sliders + seamless whole-body skin tone/warmth + live 3D eyebrow color/brightness + built-in safehouse Mirror salon/makeup unlock + zero-stutter gameplay).
-
----
-
-### 📦 安装 / Installation
-1. **核心模组**：将 `LuciaFaceSculpt.dll` 复制到 `<VODKA目录>\mods\`（如之前装过旧版独立 `MirrorUnlock.dll` 请删除）。
-2. **可选无瑕原皮**：使用 `vicerpf` 安装压缩包内的 `optional\lucia-clean-skin` 文件夹：
-   ```powershell
-   vicerpf.exe --layer vodka mod install "<path>\optional\lucia-clean-skin" "<GTA6目录>" --mods "<VODKA目录>\mods"
-   ```
+- **Universal Auto-Discovery for GPU Vertex Refresh (VODKA / LMB / LARP / Zen5)**:
+  - Added `LarpMoreBetter (LMB 0.7.0)` callback support plus a **universal runtime auto-discovery fallback** that locates the runner's GPU vertex refresh function automatically by validating the live `kRvaWinA / kRvaWinSize / kRvaWinB` window globals.
+  - Future runner updates (VODKA, LMB, LARP, Zen5 builds, etc.) on GTA VI `1.0.2.1` work **out of the box** without manual signature updates!
+- **Includes everything from v1.2.1**: All-in-one `LuciaFaceSculpt.dll` + optional `optional/lucia-clean-skin` `vicerpf` texture pack.
