@@ -8,7 +8,7 @@
   <img src="docs/preview.png" alt="Lucia 3D Face Sculptor UI" width="560" />
 </p>
 
-A lightweight, **standalone real-time 3D face sculpting mod** built for the **GTA VI VODKA** version (no VISE required). It lets you sculpt Lucia's 3D head mesh in real time and permanently lock your preferred facial proportions—without affecting her body physique, facial animations, or save files. If it doesn't work on other game/runner versions, you can easily ask AI to adapt the offsets/signatures from the included source code.
+A lightweight, **standalone real-time 3D face sculpting mod** built for the **GTA VI VODKA** version. It lets you sculpt Lucia's 3D head mesh in real time and permanently lock your preferred facial proportions—without affecting her body physique, facial animations, or save files. If it doesn't work on other game/runner versions, you can easily ask AI to adapt the offsets/signatures from the included source code.
 
 ---
 
@@ -25,7 +25,7 @@ A lightweight, **standalone real-time 3D face sculpting mod** built for the **GT
   - Unlocks all story-mode Barber hairstyles, hair colors, and full makeup looks directly inside the safehouse bathroom mirror—no need to drive to a salon.
   - Properly equips selected makeup onto Lucia and persists it to her stored outfit, with a crisp confirmation sound cue and main-menu revert protection.
 - **100% Standalone & Save-Safe**
-  - Drop a single `LuciaFaceSculpt.dll` into `vodka\mods\`—no VISE, no RPF conflicts, no save file modifications.
+  - Drop a single `LuciaFaceSculpt.dll` into `vodka\mods\`—no RPF conflicts, no save file modifications.
   - Preserves all vanilla facial expressions, speech animations, and body fitness/weight mechanics.
 - **Zero FPS Overhead & Zero Stutter**
   - Does not hook DX12/Vulkan rendering. Vertex recalculation (~0.5 ms for 8,983 vertices) and skin/brow updates only run when you drag a slider or when Lucia's appearance reloads—no periodic ped-pool scans or background GPU rebuilds during normal gameplay.
