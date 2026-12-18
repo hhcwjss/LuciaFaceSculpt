@@ -71,8 +71,11 @@ foreach ($f in $MhFiles) {
 $OutDll = Join-Path $DistDir "LuciaFaceSculpt.dll"
 Write-Host "[2/3] Compiling LuciaFaceSculpt.dll..." -ForegroundColor Cyan
 & $gxx -shared -O2 -std=c++20 -static -static-libgcc -static-libstdc++ "-Wl,--kill-at" `
-    -I $MhInc (Join-Path $Root "src\lucia_face_sculpt.cpp") $MhObjs `
-    -o $OutDll -lgdi32 -luser32
+    -I $MhInc `
+    (Join-Path $Root "src\lucia_face_sculpt.cpp") `
+    (Join-Path $Root "src\mirror_unlock.cpp") `
+    $MhObjs `
+    -o $OutDll -lgdi32 -luser32 -lwinmm
 if ($LASTEXITCODE -ne 0) { throw "Failed compiling LuciaFaceSculpt.dll" }
 
 & $strip --strip-unneeded $OutDll

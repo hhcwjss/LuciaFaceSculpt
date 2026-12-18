@@ -13,6 +13,8 @@
 #include <windowsx.h>
 #include <xinput.h>
 
+#include "mirror_unlock.hpp"
+
 #include <MinHook.h>
 
 #include <algorithm>
@@ -894,6 +896,7 @@ uintptr_t g_last_synced_player_app = 0;
 void detour_frame_count(NativeCallContext* c)
 {
     g_orig_frame_cnt(c);
+    mirror_unlock::on_script_frame();
     const uint64_t now = GetTickCount64();
     // 1. Live slider drag updates (only runs while actually dragging sliders)
     if (g_skin_dirty.load(std::memory_order_relaxed) && (now - g_last_skin_apply_ms) >= 65ull) {
@@ -2230,7 +2233,7 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     SelectObject(hdc, g_f_title);
     SetTextColor(hdc, kColText);
     RECT title_rc{34, 10, kWinW - 234, 42};
-    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v16", L"Lucia 3D Face Sculptor  v16"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.2", L"Lucia 3D Face Sculptor  v1.2"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, g_f_sub);
     SetTextColor(hdc, kColSubText);
@@ -2813,7 +2816,7 @@ DWORD WINAPI worker_thread(LPVOID param)
 {
     HMODULE self = reinterpret_cast<HMODULE>(param);
     init_paths(self);
-    logf("LuciaFaceSculpt v16 studio DLL started (zero-stutter gameplay: no periodic ped-pool scan or skin GPU rebuild)");
+    logf("LuciaFaceSculpt v1.2 all-in-one DLL started (3D face sculpt + seamless skin/brow + integrated MirrorUnlock)");
 
     load_initial_ini();
     install_xinput_hooks();
@@ -2829,6 +2832,10 @@ DWORD WINAPI worker_thread(LPVOID param)
     logf("Found game_scarlett_master.exe at 0x%016llX", static_cast<unsigned long long>(g_game_base));
     Sleep(400);
     install_pad_native_hooks(g_game_base);
+    mirror_unlock::init(
+        g_game_base,
+        [](const char* msg) { logf("%s", msg); },
+        []() -> bool { return g_panel_open.load(std::memory_order_relaxed); });
 
     HANDLE ui = CreateThread(nullptr, 0, ui_thread, self, 0, nullptr);
     if (ui) CloseHandle(ui);

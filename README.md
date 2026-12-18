@@ -21,6 +21,9 @@ A lightweight, **standalone real-time 3D face sculpting mod** built for the **GT
   - **Jaw & Chin**: Face Slim/Wide, Jaw Width, Jaw Size, Jaw Length, Chin Forward/Back, Chin Width, Chin Height
   - **Brow & Eye**: Forehead Fullness, Brow Ridge Depth, Brow Height, Outer Eye Tilt (eyeball-safe), Temple Fullness
   - **Skin / Color**: **Seamless Whole-Body Skin Tone & Warmth** (unified face/neck/body/legs gradient shader, no neck seam) + **Real-Time 3D Eyebrow Color & Independent Brightness** (updates live in both gameplay and the Mirror)
+- **Built-In Safehouse Mirror Salon & Makeup Unlock**
+  - Unlocks all story-mode Barber hairstyles, hair colors, and full makeup looks directly inside the safehouse bathroom mirror—no need to drive to a salon.
+  - Properly equips selected makeup onto Lucia and persists it to her stored outfit, with a crisp confirmation sound cue and main-menu revert protection.
 - **100% Standalone & Save-Safe**
   - Drop a single `LuciaFaceSculpt.dll` into `vodka\mods\`—no VISE, no RPF conflicts, no save file modifications.
   - Preserves all vanilla facial expressions, speech animations, and body fitness/weight mechanics.
