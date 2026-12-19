@@ -71,6 +71,9 @@ constexpr uint32_t kRvaUnlockIsLootable       = 0x044CB750u;
 constexpr uint32_t kRvaInsertOutfitItem       = 0x03E82810u;
 constexpr uint32_t kRvaInvValidateItemList    = 0x03E8B970u;
 constexpr uint32_t kRvaInvApplyItemCollection = 0x03E896A0u;
+constexpr uint32_t kRvaGetAcquireCostsCount   = 0x03E8D040u;
+constexpr uint32_t kRvaGetItemShopCost        = 0x03E8DA70u;
+constexpr uint32_t kRvaFilloutBuyAwardCosts   = 0x03E8CCD0u;
 
 // Direct-called native RVAs (invoked on script thread)
 constexpr uint32_t kRvaGetItemPathset         = 0x03E8D6A0u;
@@ -270,6 +273,9 @@ NativeHandler g_orig_insert_outfit = nullptr;
 NativeHandler g_orig_validate = nullptr;
 NativeHandler g_orig_apply_coll = nullptr;
 NativeHandler g_orig_apply_to_ped = nullptr;
+NativeHandler g_orig_cost_count = nullptr;
+NativeHandler g_orig_shop_cost = nullptr;
+NativeHandler g_orig_buy_award_costs = nullptr;
 
 using UnlockCheckFn = bool (*)(uint32_t id, const uint8_t* flag, void* transaction);
 UnlockCheckFn g_orig_unlock_check = nullptr;
@@ -876,12 +882,37 @@ void detour_insert_outfit(NativeCallContext* c)
         c->args[1] = saved_val;
 }
 
+void detour_cost_count(NativeCallContext* c)
+{
+    g_orig_cost_count(c);
+    if (mirror_active() && c->arg_count >= 1 && c->args && c->result && is_mirror_item(arg_u32(c, 0))) {
+        c->result[0] = 0;
+    }
+}
+
+void detour_shop_cost(NativeCallContext* c)
+{
+    g_orig_shop_cost(c);
+    if (mirror_active() && c->arg_count >= 1 && c->args && c->result && is_mirror_item(arg_u32(c, 0))) {
+        c->result[0] = 0;
+    }
+}
+
+void detour_buy_award_costs(NativeCallContext* c)
+{
+    g_orig_buy_award_costs(c);
+    if (mirror_active() && c->arg_count >= 1 && c->args && c->result && is_mirror_item(arg_u32(c, 0))) {
+        c->result[0] = 0;
+    }
+}
+
 void detour_validate(NativeCallContext* c)
 {
     if (c->arg_count >= 2 && c->args)
         learn_add_record_type(c->args[1]);
     g_orig_validate(c);
-    if (c->arg_count >= 1 && c->result && mirror_active()) {
+    if (c->arg_count >= 1 && c->result && mirror_active() &&
+        g_last_preview_item.load(std::memory_order_relaxed) != 0) {
         if (static_cast<uint32_t>(c->result[0]) != 0)
             c->result[0] = 0;
     }
@@ -889,6 +920,21 @@ void detour_validate(NativeCallContext* c)
 
 void detour_apply_coll(NativeCallContext* c)
 {
+    if (mirror_active()) {
+        const uint32_t item = g_last_preview_item.load(std::memory_order_relaxed);
+        const uint32_t inv = (g_last_mirror_shop.load(std::memory_order_relaxed) == kMirrorJason) ? kInvJason : kInvLucia;
+        // CRITICAL CASH PROTECTION:
+        // If the player hasn't bought this Barber hairstyle/color/makeup yet, NEVER let the
+        // vanilla paid purchase transaction run (which can deduct or wipe cash in the Mirror!).
+        // Book + equip it directly via _INVENTORY_ADD_ITEM_BY_GUID ($0, never touches cash).
+        if (item && g_add_record_type.load(std::memory_order_relaxed) != 0 && inv_item_qty(inv, item) == 0) {
+            if (c->result) c->result[0] = 1;
+            g_last_apply_ms.store(GetTickCount64(), std::memory_order_relaxed);
+            logf("MIRROR_FREE_APPLY: bypassed paid transaction for unowned item 0x%08X (cash protected)", item);
+            book_and_equip_now(item, "MIRROR_FREE_APPLY", is_makeup_item(item));
+            return;
+        }
+    }
     g_orig_apply_coll(c);
     if (!mirror_active())
         return;
@@ -1029,6 +1075,12 @@ void init(uintptr_t base, LogFn log_fn, PanelOpenFn is_panel_open)
                    reinterpret_cast<void*>(&detour_apply_coll), reinterpret_cast<void**>(&g_orig_apply_coll));
     ok += hook_one(base, kRvaApplyInvItemToPed, "APPLY_INVENTORY_ITEM_TO_PED",
                    reinterpret_cast<void*>(&detour_apply_to_ped), reinterpret_cast<void**>(&g_orig_apply_to_ped));
+    ok += hook_one(base, kRvaGetAcquireCostsCount, "ITEMDATABASE_GET_ACQUIRE_COSTS_COUNT",
+                   reinterpret_cast<void*>(&detour_cost_count), reinterpret_cast<void**>(&g_orig_cost_count));
+    ok += hook_one(base, kRvaGetItemShopCost, "ITEMDATABASE_GET_ITEM_SHOP_COST",
+                   reinterpret_cast<void*>(&detour_shop_cost), reinterpret_cast<void**>(&g_orig_shop_cost));
+    ok += hook_one(base, kRvaFilloutBuyAwardCosts, "ITEMDATABASE_FILLOUT_BUY_AWARD_ACQUIRE_COSTS",
+                   reinterpret_cast<void*>(&detour_buy_award_costs), reinterpret_cast<void**>(&g_orig_buy_award_costs));
 
     uint8_t check_bytes[sizeof(kUnlockCheckCode)]{};
     if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(base + kRvaUnlockCheck), check_bytes,
