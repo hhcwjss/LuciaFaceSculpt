@@ -299,13 +299,28 @@ struct SkBlock {
 
 SkBlock* g_skb_mel  = nullptr;
 SkBlock* g_skb_warm = nullptr;
+std::mutex g_sk_reg_mutex;
 std::atomic<int> g_want_skin_tone{0};   // -100..100
 std::atomic<int> g_want_skin_warm{0};   // -100..100
 std::atomic<bool> g_skin_dirty{false};
+std::atomic<bool> g_skin_force_refresh{false};
+std::atomic<int>  g_skin_retry_left{0};
+std::atomic<bool> g_brow_force_refresh{false};
+std::atomic<bool> g_ped_reloaded{false};
 std::atomic<uint64_t> g_lucia_last_app{0};
 std::atomic<uint64_t> g_lucia_last_tex{0};
 thread_local bool t_sk_rebuilding = false;
 alignas(16) uint8_t g_sk_notex[16]{};
+
+bool sk_is_block_live(const SkBlock* block)
+{
+    if (!block || !block->placed || !g_game_base) return false;
+    uintptr_t base = 0;
+    if (!rd_mem(g_game_base + kRvaSkRecords, base) || base < 0x10000 || block->rec_base != base)
+        return false;
+    auto sk_find = reinterpret_cast<SkFindFn>(g_game_base + kRvaSkFind);
+    return sk_find(block->hash[0]) == block->pre[0];
+}
 
 SkBlock* sk_alloc_block_above(uintptr_t rec_base)
 {
@@ -364,6 +379,17 @@ bool sk_register_one_block(SkBlock*& block, bool warm)
         !rd_mem(tlay + 0x40, tmat) || !is_readable_mem(tmat, kSkMat))
         return fail("template layer/mat unreadable");
 
+    // If rec_base relocated above our old block (e.g. after death/save reload), allocate a fresh block above base
+    if (block) {
+        const uintptr_t old_area = reinterpret_cast<uintptr_t>(block->area);
+        const bool bad_range = (old_area <= base) || (((old_area - base) / kSkPre) + kSkN >= 0xFFFFFF00ull);
+        if (bad_range) {
+            logf("skin_register(%s): rec_base relocated (0x%016llX -> 0x%016llX), allocating new block",
+                 warm ? "warm" : "mel", static_cast<unsigned long long>(block->rec_base),
+                 static_cast<unsigned long long>(base));
+            block = nullptr;
+        }
+    }
     if (!block) {
         block = sk_alloc_block_above(base);
         if (!block) return fail("VirtualAlloc above rec_base failed");
@@ -371,9 +397,10 @@ bool sk_register_one_block(SkBlock*& block, bool warm)
     }
     SkBlock& B = *block;
     if (!B.placed || B.rec_base != base) {
+        B.placed = 0;
         const uintptr_t area = reinterpret_cast<uintptr_t>(B.area);
         const uintptr_t end = reinterpret_cast<uintptr_t>(block) + kSkBlockBytes;
-        uintptr_t from = B.placed ? (B.pre[kSkN - 1] + kSkPre) : area;
+        uintptr_t from = area;
         if (from <= base) return fail("block below rec_base");
         uintptr_t k = (from - base + kSkPre - 1) / kSkPre;
         uintptr_t first = base + k * kSkPre;
@@ -468,6 +495,16 @@ bool sk_register_one_block(SkBlock*& block, bool warm)
     return true;
 }
 
+bool sk_ensure_registered()
+{
+    if (sk_is_block_live(g_skb_mel) && sk_is_block_live(g_skb_warm))
+        return true;
+    std::lock_guard<std::mutex> lock(g_sk_reg_mutex);
+    if (!sk_is_block_live(g_skb_mel))  sk_register_one_block(g_skb_mel, false);
+    if (!sk_is_block_live(g_skb_warm)) sk_register_one_block(g_skb_warm, true);
+    return sk_is_block_live(g_skb_mel);
+}
+
 bool sk_is_our_hash(uint32_t h)
 {
     if (!h) return false;
@@ -487,6 +524,8 @@ void detour_sk_sort(SkList* g, SkList* gp, SkList* p, SkList* o, uint64_t tex, u
     if (model == kLuciaModelHash && p && o && p->data && o->data) {
         const int tone = g_want_skin_tone.load(std::memory_order_relaxed);
         const int warm = g_want_skin_warm.load(std::memory_order_relaxed);
+        if (tone != 0 || warm != 0)
+            sk_ensure_registered();
         if ((tone != 0 && g_skb_mel && g_skb_mel->placed) || (warm != 0 && g_skb_warm && g_skb_warm->placed)) {
             uint32_t add_h[kSkZones * 2]{};
             uint32_t add_o[kSkZones * 2]{};
@@ -562,7 +601,10 @@ uint64_t g_ped_cache_ms = 0;
 const std::vector<uintptr_t>& get_lucia_peds_cached(bool force_refresh = false)
 {
     const uint64_t now = GetTickCount64();
-    if (!force_refresh && !g_cached_lucia_peds.empty() && (now - g_ped_cache_ms) < 1500ull)
+    const uintptr_t cur_player = get_player_ped_ptr();
+    const bool player_changed = (cur_player > 0x10000 && get_ped_model_hash(cur_player) == kLuciaModelHash &&
+                                 (g_cached_lucia_peds.empty() || g_cached_lucia_peds[0] != cur_player));
+    if (!force_refresh && !player_changed && !g_cached_lucia_peds.empty() && (now - g_ped_cache_ms) < 1500ull)
         return g_cached_lucia_peds;
     g_ped_cache_ms = now;
     g_cached_lucia_peds.clear();
@@ -592,15 +634,34 @@ const std::vector<uintptr_t>& get_lucia_peds_cached(bool force_refresh = false)
     return g_cached_lucia_peds;
 }
 
-void sk_rebuild_one_ped(uintptr_t ent)
+bool sk_ped_has_our_skin(uintptr_t ent)
+{
+    uintptr_t h = 0, app = 0, s0 = 0;
+    if (!rd_mem(ent + 0x28, h) || h < 0x10000 || !rd_mem(h + 0x150, app) || app < 0x10000) return false;
+    if (!rd_mem(app + 0x220, s0) || s0 < 0x10000) return false;
+    int32_t cnt = 0;
+    if (!rd_mem(s0 + 0x1D0, cnt) || cnt <= 0 || cnt > 29) return false;
+    for (int i = 0; i < cnt; ++i) {
+        uintptr_t prec = 0;
+        uint32_t ph = 0;
+        if (rd_mem(s0 + size_t(i) * 16, prec) && prec > 0x10000 && rd_mem(prec + 0x48, ph) && sk_is_our_hash(ph))
+            return true;
+    }
+    return false;
+}
+
+bool sk_rebuild_one_ped(uintptr_t ent, bool force_log = false)
 {
     uintptr_t h = 0, app = 0;
-    if (!rd_mem(ent + 0x28, h) || h < 0x10000 || !rd_mem(h + 0x150, app) || app < 0x10000) return;
+    if (!rd_mem(ent + 0x28, h) || h < 0x10000 || !rd_mem(h + 0x150, app) || app < 0x10000) return false;
     uint8_t st = 0;
-    if (!rd_mem(app + 0x3A2, st) || !(st & 2)) return;
+    if (!rd_mem(app + 0x3A2, st) || !(st & 2)) {
+        if (force_log) logf("skin_rebuild: ped=0x%016llX app not ready (st=0x%02X)", static_cast<unsigned long long>(ent), st);
+        return false;
+    }
 
     uintptr_t stacks[kSkZones]{};
-    if (!safe_read(app + 0x220, stacks, sizeof(stacks))) return;
+    if (!safe_read(app + 0x220, stacks, sizeof(stacks))) return false;
 
     static uint32_t pre[170], op[170], grp[4], gp[4];
     uint32_t n = 0;
@@ -608,16 +669,16 @@ void sk_rebuild_one_ped(uintptr_t ent)
         const uintptr_t s = stacks[z];
         if (!s || s < 0x10000) continue;
         int32_t cnt = 0;
-        if (!rd_mem(s + 0x1D0, cnt) || cnt < 0 || cnt > 29) return;
+        if (!rd_mem(s + 0x1D0, cnt) || cnt < 0 || cnt > 29) return false;
         for (int i = 0; i < cnt; ++i) {
             uintptr_t prec = 0;
             float ov = 0.f;
             uint32_t ph = 0;
             if (!rd_mem(s + size_t(i) * 16, prec) || !rd_mem(s + size_t(i) * 16 + 8, ov) ||
                 prec < 0x10000 || !rd_mem(prec + 0x48, ph) || !std::isfinite(ov))
-                return;
+                return false;
             if (sk_is_our_hash(ph)) continue;
-            if (n >= 150) return;
+            if (n >= 150) return false;
             pre[n] = ph;
             op[n] = static_cast<uint32_t>(std::lround(std::clamp(ov, 0.f, 1.f) * 100.f));
             ++n;
@@ -627,7 +688,7 @@ void sk_rebuild_one_ped(uintptr_t ent)
     uint64_t tex = reinterpret_cast<uint64_t>(&g_sk_notex);
     if (n > 0) {
         uint32_t want_n = 0;
-        if (!rd_mem(app + 0x2BC, want_n) || want_n > 4096) return;
+        if (!rd_mem(app + 0x2BC, want_n) || want_n > 4096) return false;
         auto tex_ok = [&](uint64_t t) -> bool {
             uint32_t tn = 0; uintptr_t d = 0;
             return t > 0x10000 && rd_mem(t + 4, tn) && tn == want_n && rd_mem(t + 8, d) && (!tn || is_readable_mem(d, size_t(tn) * 4));
@@ -644,7 +705,7 @@ void sk_rebuild_one_ped(uintptr_t ent)
             if (notex_cnt++ < 5)
                 logf("skin_rebuild: tex_of not found (ent=0x%016llX n=%u want_n=%u)",
                      static_cast<unsigned long long>(ent), n, want_n);
-            return;
+            return false;
         }
     }
 
@@ -655,7 +716,7 @@ void sk_rebuild_one_ped(uintptr_t ent)
     t_sk_rebuilding = false;
 
     uintptr_t now_app = 0;
-    if (!rd_mem(h + 0x150, now_app) || now_app != app) return;
+    if (!rd_mem(h + 0x150, now_app) || now_app != app) return false;
     int swapped = 0;
     for (int z = 0; z < kSkZones; ++z) {
         if (!(kSkZMask & (1 << z))) continue;
@@ -664,21 +725,30 @@ void sk_rebuild_one_ped(uintptr_t ent)
             ++swapped;
     }
     static int swap_log_cnt = 0;
-    if (swapped > 0 && swap_log_cnt++ < 12)
-        logf("skin_rebuild: ped=0x%016llX swapped %d zones (tone=%d warm=%d)",
-             static_cast<unsigned long long>(ent), swapped, g_want_skin_tone.load(), g_want_skin_warm.load());
+    if (swapped > 0 && (force_log || swap_log_cnt++ < 16))
+        logf("skin_rebuild: ped=0x%016llX swapped %d zones (tone=%d warm=%d n=%u)",
+             static_cast<unsigned long long>(ent), swapped, g_want_skin_tone.load(), g_want_skin_warm.load(), n);
+    else if (swapped == 0 && force_log)
+        logf("skin_rebuild: ped=0x%016llX swapped 0 zones (tone=%d warm=%d n=%u)",
+             static_cast<unsigned long long>(ent), g_want_skin_tone.load(), g_want_skin_warm.load(), n);
+    return swapped > 0;
 }
 
-void sk_rebuild_lucia_on_script_thread(bool force_refresh_peds = false)
+int sk_rebuild_lucia_on_script_thread(bool force_refresh_peds = false, bool force_log = false)
 {
-    if (!g_orig_sk_sort) return;
-    if (!g_skb_mel || !g_skb_mel->placed) sk_register_one_block(g_skb_mel, false);
-    if (!g_skb_warm || !g_skb_warm->placed) sk_register_one_block(g_skb_warm, true);
-    if (!g_skb_mel || !g_skb_mel->placed) return;
+    if (!g_orig_sk_sort) return 0;
+    const bool want_skin = (g_want_skin_tone.load(std::memory_order_relaxed) != 0 ||
+                            g_want_skin_warm.load(std::memory_order_relaxed) != 0);
+    if (want_skin || g_skb_mel || g_skb_warm) {
+        if (!sk_ensure_registered() && want_skin) return 0;
+    }
 
     const auto& peds = get_lucia_peds_cached(force_refresh_peds);
-    for (uintptr_t ent : peds)
-        sk_rebuild_one_ped(ent);
+    int ok = 0;
+    for (uintptr_t ent : peds) {
+        if (sk_rebuild_one_ped(ent, force_log)) ++ok;
+    }
+    return ok;
 }
 
 // ---- Real-Time 3D Eyebrow Strand Color (pure data, zero hooks) ---------------------------------
@@ -743,7 +813,10 @@ void hsl_to_rgb(float h_deg, float s, float l, float rgb[3])
 
 bool brow_init_tables()
 {
-    if (g_brow_ready) return true;
+    uintptr_t dummy = 0;
+    if (g_brow_ready && hc_find_node(kHcSetMap, g_brow_hashes[4], dummy) == 1)
+        return true;
+    g_brow_ready = false;
     uintptr_t stock = 0;
     if (hc_find_node(kHcRampMap, kHcStockRamp, stock) != 1) return false;
     if (!safe_read(stock + kHcRampMap.rec + 0x50, g_hc_curve, sizeof(g_hc_curve))) return false;
@@ -786,7 +859,7 @@ bool brow_init_tables()
     return true;
 }
 
-void brow_update_on_script_thread(bool player_only = false)
+void brow_update_on_script_thread(bool player_only = false, bool force_refresh_peds = false)
 {
     std::vector<uintptr_t> single;
     const std::vector<uintptr_t>* peds_ptr = nullptr;
@@ -795,7 +868,7 @@ void brow_update_on_script_thread(bool player_only = false)
         if (p && get_ped_model_hash(p) == kLuciaModelHash) single.push_back(p);
         peds_ptr = &single;
     } else {
-        peds_ptr = &get_lucia_peds_cached(false);
+        peds_ptr = &get_lucia_peds_cached(force_refresh_peds);
     }
     const auto& peds = *peds_ptr;
     if (peds.empty()) return;
@@ -898,17 +971,30 @@ void detour_frame_count(NativeCallContext* c)
     g_orig_frame_cnt(c);
     mirror_unlock::on_script_frame();
     const uint64_t now = GetTickCount64();
-    // 1. Live slider drag updates (only runs while actually dragging sliders)
+    // 1. Live slider drag / Restore / Reset updates
     if (g_skin_dirty.load(std::memory_order_relaxed) && (now - g_last_skin_apply_ms) >= 65ull) {
+        const bool force_ref = g_skin_force_refresh.exchange(false, std::memory_order_relaxed);
         g_skin_dirty.store(false, std::memory_order_relaxed);
         g_last_skin_apply_ms = now;
-        sk_rebuild_lucia_on_script_thread(false);
+        if (force_ref) g_last_synced_player_app = 0;
+        const int swapped = sk_rebuild_lucia_on_script_thread(force_ref, force_ref);
+        if (swapped == 0) {
+            const int rem = g_skin_retry_left.load(std::memory_order_relaxed);
+            if (rem > 0) {
+                g_skin_retry_left.store(rem - 1, std::memory_order_relaxed);
+                g_skin_force_refresh.store(true, std::memory_order_relaxed);
+                g_skin_dirty.store(true, std::memory_order_relaxed);
+            }
+        } else {
+            g_skin_retry_left.store(0, std::memory_order_relaxed);
+        }
     }
     if (g_brow_dirty.exchange(false, std::memory_order_relaxed)) {
-        brow_update_on_script_thread(false);
+        const bool force_ref = g_brow_force_refresh.exchange(false, std::memory_order_relaxed);
+        brow_update_on_script_thread(false, force_ref);
     }
     // 2. Ultra-lightweight background check (every 2s): NEVER scans ped pool or rebuilds skin
-    //    unless Lucia's appearance object actually changed (e.g. initial load / clothes swap).
+    //    unless Lucia's appearance object actually changed or skin state drifted.
     //    During normal gameplay this does ~3 pointer reads (< 0.001 ms) = ZERO stutter!
     if (now - g_last_skin_tick_ms >= 2000ull) {
         g_last_skin_tick_ms = now;
@@ -916,22 +1002,34 @@ void detour_frame_count(NativeCallContext* c)
                                 g_want_skin_warm.load(std::memory_order_relaxed) != 0);
         const bool want_brow = (g_want_brow_hue.load(std::memory_order_relaxed) >= 0.5f ||
                                 std::fabs(g_want_brow_light.load(std::memory_order_relaxed)) >= 0.005f);
-        if (!want_skin && !want_brow) return;
 
         if (g_panel_open.load(std::memory_order_relaxed)) {
             // UI is open (e.g. inside Mirror): refresh clone cache lazily
-            get_lucia_peds_cached(true);
-            if (want_brow) brow_update_on_script_thread(false);
+            if (want_skin || want_brow) {
+                get_lucia_peds_cached(true);
+                if (want_brow) brow_update_on_script_thread(false);
+            }
             return;
         }
-        // Normal gameplay (UI closed): NO ped-pool scan, NO periodic skin GPU rebuild!
+        // Normal gameplay (UI closed): NO ped-pool scan, NO periodic skin GPU rebuild unless needed!
         const uintptr_t ent = get_player_ped_ptr();
         if (ent && get_ped_model_hash(ent) == kLuciaModelHash) {
             uintptr_t h = 0, app = 0;
             if (rd_mem(ent + 0x28, h) && h > 0x10000 && rd_mem(h + 0x150, app) && app > 0x10000) {
-                if (want_skin && app != g_last_synced_player_app) {
+                const bool has_our = (g_skb_mel || g_skb_warm) ? sk_ped_has_our_skin(ent) : false;
+                const uintptr_t prev_app = g_last_synced_player_app;
+                const bool app_changed = (app != prev_app);
+                if (app_changed) {
                     g_last_synced_player_app = app;
-                    sk_rebuild_one_ped(ent);
+                    if (prev_app != 0)
+                        g_ped_reloaded.store(true, std::memory_order_relaxed);
+                }
+                if ((want_skin && (app_changed || !has_our)) || (!want_skin && has_our)) {
+                    if (want_skin && !sk_ensure_registered()) {
+                        g_last_synced_player_app = 0;
+                    } else if (!sk_rebuild_one_ped(ent, false)) {
+                        g_last_synced_player_app = 0;
+                    }
                 }
             }
             if (want_brow) brow_update_on_script_thread(true);
@@ -1817,6 +1915,8 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
 std::mutex g_state_mutex;
 float g_vals[SL_COUNT]{};
 int g_active_slot = 1;
+int g_committed_slot = 0;
+bool g_unsaved_changes = false;
 bool g_lang_en = false;
 std::vector<HeadMesh> g_heads;
 std::atomic<bool> g_dirty{false};
@@ -1830,7 +1930,7 @@ void section_for_slot(int slot, wchar_t* out, size_t cap)
     else wcscpy(out, L"Slot3");
 }
 
-void sync_appearance_targets_from_vals()
+void sync_appearance_targets_from_vals(bool force = false)
 {
     float st = 0, sw = 0, bh = 0, bl = 0;
     {
@@ -1842,13 +1942,20 @@ void sync_appearance_targets_from_vals()
     }
     const int nst = std::clamp(static_cast<int>(std::lround(st * 100.f)), -100, 100);
     const int nsw = std::clamp(static_cast<int>(std::lround(sw * 100.f)), -100, 100);
-    if (g_want_skin_tone.exchange(nst, std::memory_order_relaxed) != nst ||
-        g_want_skin_warm.exchange(nsw, std::memory_order_relaxed) != nsw) {
+    // Always exchange BOTH atomics before checking (avoid || short-circuit skipping skin_warmth!)
+    const int prev_st = g_want_skin_tone.exchange(nst, std::memory_order_relaxed);
+    const int prev_sw = g_want_skin_warm.exchange(nsw, std::memory_order_relaxed);
+    if (force || prev_st != nst || prev_sw != nsw) {
+        if (force) {
+            g_skin_force_refresh.store(true, std::memory_order_relaxed);
+            g_skin_retry_left.store(6, std::memory_order_relaxed);
+        }
         g_skin_dirty.store(true, std::memory_order_relaxed);
     }
     const float prev_bh = g_want_brow_hue.exchange(bh, std::memory_order_relaxed);
     const float prev_bl = g_want_brow_light.exchange(bl, std::memory_order_relaxed);
-    if (prev_bh != bh || prev_bl != bl) {
+    if (force || prev_bh != bh || prev_bl != bl) {
+        if (force) g_brow_force_refresh.store(true, std::memory_order_relaxed);
         g_brow_dirty.store(true, std::memory_order_relaxed);
     }
 }
@@ -1868,6 +1975,7 @@ bool load_slot_from_ini(int slot)
             return false;
         }
     }
+    float st = 0.f, sw = 0.f, bh = 0.f, bl = 0.f;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         for (int i = 0; i < SL_COUNT; ++i) {
@@ -1877,9 +1985,15 @@ bool load_slot_from_ini(int slot)
             g_vals[i] = std::clamp(static_cast<float>(_wtof(buf)), kSliders[i].lo, kSliders[i].hi);
         }
         g_active_slot = slot;
+        st = g_vals[SL_SKIN_TONE];
+        sw = g_vals[SL_SKIN_WARMTH];
+        bh = g_vals[SL_BROW_HUE];
+        bl = g_vals[SL_BROW_LIGHT];
     }
     g_dirty.store(true, std::memory_order_relaxed);
-    sync_appearance_targets_from_vals();
+    sync_appearance_targets_from_vals(true);
+    logf("Loaded slot %d (tone=%d warm=%d brow_hue=%.0f brow_light=%.2f)",
+         slot, static_cast<int>(std::lround(st * 100.f)), static_cast<int>(std::lround(sw * 100.f)), bh, bl);
     return true;
 }
 
@@ -1912,7 +2026,13 @@ void load_initial_ini()
     g_lang_en = (_wcsicmp(lang, L"en") == 0);
     int slot = GetPrivateProfileIntW(L"General", L"ActiveSlot", 1, g_ini_path);
     if (slot < 1 || slot > 3) slot = 1;
-    if (!load_slot_from_ini(slot)) g_active_slot = slot;
+    if (load_slot_from_ini(slot)) {
+        g_committed_slot = slot;
+    } else {
+        g_active_slot = slot;
+        g_committed_slot = 0;
+    }
+    g_unsaved_changes = false;
 }
 
 bool any_nonzero(const float v[SL_COUNT])
@@ -2109,14 +2229,16 @@ uint64_t g_hold_next_ms = 0;
 
 std::wstring g_toast_msg;
 uint64_t g_toast_until_ms = 0;
+bool g_toast_is_warn = false;
 
 std::vector<UiButton> g_buttons;
 std::vector<UiSliderRow> g_rows;
 std::vector<FocusGridRow> g_grid;
 
-void set_toast(const wchar_t* msg)
+void set_toast(const wchar_t* msg, bool warn = false)
 {
     g_toast_msg = msg;
+    g_toast_is_warn = warn;
     g_toast_until_ms = GetTickCount64() + 2800ull;
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -2157,6 +2279,7 @@ void step_slider(int row_idx, int dir)
         else if (kSliders[id].unit != UNIT_DEG && std::fabs(v) < st * 0.4f) v = 0.f;
         g_vals[id] = std::clamp(v, kSliders[id].lo, kSliders[id].hi);
     }
+    g_unsaved_changes = true;
     if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
     else g_dirty.store(true, std::memory_order_relaxed);
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -2252,27 +2375,28 @@ void rebuild_layout()
         y += 44;
     }
 
-    // Slots (left) + Restore Current Slot + Reset All (right) (y = 460..494)
-    const int sy = 460, sh = 34;
-    const int slot_w = 104, gap = 8;
+    // Row 1 (right below sliders): Save & Lock (first/left, prominent) + Slot 1 / 2 / 3 (right) (y = 460..500)
+    const int sy = 460, sh = 40;
+    g_buttons.push_back({{20, sy, 286, sy + sh}, ACT_SAVE, tr(L"保存并永久锁死当前方案", L"Save & Lock Current Slot"), true, false});
+    const int sx0 = 296, sgap = 8, slot_w = 109;
     for (int s = 0; s < 3; ++s) {
-        int x0 = 20 + s * (slot_w + gap);
+        int x0 = sx0 + s * (slot_w + sgap);
+        int x1 = (s == 2) ? (kWinW - 20) : (x0 + slot_w);
         wchar_t lbl[32]{};
         if (g_lang_en)
             swprintf(lbl, 32, (g_active_slot == s + 1) ? L"● Slot %d" : L"Slot %d", s + 1);
         else
             swprintf(lbl, 32, (g_active_slot == s + 1) ? L"● 方案 %d" : L"方案 %d", s + 1);
-        g_buttons.push_back({{x0, sy, x0 + slot_w, sy + sh}, ACT_SLOT1 + s, lbl, false, (g_active_slot == s + 1)});
+        g_buttons.push_back({{x0, sy, x1, sy + sh}, ACT_SLOT1 + s, lbl, false, (g_active_slot == s + 1)});
     }
-    const int rx0 = 20 + 3 * (slot_w + gap) + 6; // 362
-    g_buttons.push_back({{rx0,       sy, rx0 + 148,  sy + sh}, ACT_RESTORE_SLOT, tr(L"恢复当前方案", L"Restore Slot"), false, false});
-    g_buttons.push_back({{rx0 + 156, sy, kWinW - 20, sy + sh}, ACT_RESET_ALL,    tr(L"全部原版",     L"Reset All"),    false, false});
-    g_grid.push_back({-1, {ACT_SLOT1, ACT_SLOT2, ACT_SLOT3, ACT_RESTORE_SLOT, ACT_RESET_ALL}});
+    g_grid.push_back({-1, {ACT_SAVE, ACT_SLOT1, ACT_SLOT2, ACT_SLOT3}});
 
-    // Bottom main actions (y = 506..548)
-    g_buttons.push_back({{20,  506, 380,        548}, ACT_SAVE,   tr(L"保存并永久锁死当前方案", L"Save & Lock Current Slot"), true, false});
-    g_buttons.push_back({{392, 506, kWinW - 20, 548}, ACT_RESCAN, tr(L"重新扫描头部", L"Rescan Head"), false, false});
-    g_grid.push_back({-1, {ACT_SAVE, ACT_RESCAN}});
+    // Row 2 (bottom utility row): Restore Current Slot + Reset All + Rescan Head (y = 510..546)
+    const int uy = 510, uh = 36;
+    g_buttons.push_back({{20,  uy, 220,        uy + uh}, ACT_RESTORE_SLOT, tr(L"恢复当前方案", L"Restore Slot"), false, false});
+    g_buttons.push_back({{230, uy, 430,        uy + uh}, ACT_RESET_ALL,    tr(L"全部原版",     L"Reset All"),    false, false});
+    g_buttons.push_back({{440, uy, kWinW - 20, uy + uh}, ACT_RESCAN,       tr(L"重新扫描头部", L"Rescan Head"),  false, false});
+    g_grid.push_back({-1, {ACT_RESTORE_SLOT, ACT_RESET_ALL, ACT_RESCAN}});
 
     clamp_focus();
 }
@@ -2350,7 +2474,12 @@ void paint_studio(HWND hwnd, HDC hdc_out)
         SelectObject(hdc, g_f_btn);
         SetTextColor(hdc, kColText);
         RECT trc = b.rc;
-        DrawTextW(hdc, b.text.c_str(), -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (b.active && g_unsaved_changes && b.action >= ACT_SLOT1 && b.action <= ACT_SLOT3) {
+            std::wstring lbl = b.text + L"*";
+            DrawTextW(hdc, lbl.c_str(), -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            DrawTextW(hdc, b.text.c_str(), -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
     }
 
     float snap[SL_COUNT]{};
@@ -2447,8 +2576,14 @@ void paint_studio(HWND hwnd, HDC hdc_out)
 
     wchar_t sbuf[256]{};
     if (!g_toast_msg.empty() && GetTickCount64() < g_toast_until_ms) {
-        swprintf(sbuf, 256, L"✓ %ls", g_toast_msg.c_str());
-        SetTextColor(hdc, RGB(118, 232, 168));
+        swprintf(sbuf, 256, g_toast_is_warn ? L"! %ls" : L"✓ %ls", g_toast_msg.c_str());
+        SetTextColor(hdc, g_toast_is_warn ? RGB(245, 196, 92) : RGB(118, 232, 168));
+    } else if (g_unsaved_changes) {
+        if (g_lang_en)
+            swprintf(sbuf, 256, L"! Slot %d has unsaved edits — click Save to keep, or close to revert", g_active_slot);
+        else
+            swprintf(sbuf, 256, L"! 方案 %d 有未保存修改 — 点【保存】永久生效，直接关闭将自动还原", g_active_slot);
+        SetTextColor(hdc, RGB(245, 196, 92));
     } else if (head_cnt > 0) {
         if (g_lang_en)
             swprintf(sbuf, 256, L"● Lucia Head Locked (%u verts)  |  Slot %d  |  GPU: %ls",
@@ -2476,6 +2611,26 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     DeleteDC(hdc);
 }
 
+int g_pending_confirm_act = ACT_NONE;
+uint64_t g_pending_confirm_until = 0;
+
+void revert_unsaved_changes()
+{
+    if (!g_unsaved_changes) return;
+    g_unsaved_changes = false;
+    if (g_committed_slot >= 1 && g_committed_slot <= 3 && load_slot_from_ini(g_committed_slot)) {
+        logf("Panel closed without saving -> reverted to saved slot %d", g_committed_slot);
+    } else {
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            std::memset(g_vals, 0, sizeof(g_vals));
+        }
+        g_dirty.store(true, std::memory_order_relaxed);
+        sync_appearance_targets_from_vals(true);
+        logf("Panel closed without saving (no saved slot) -> reverted to vanilla");
+    }
+}
+
 void set_panel_visible(bool show)
 {
     if (!g_hwnd) return;
@@ -2486,6 +2641,9 @@ void set_panel_visible(bool show)
         SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         InvalidateRect(g_hwnd, nullptr, FALSE);
     } else {
+        g_pending_confirm_act = ACT_NONE;
+        g_pending_confirm_until = 0;
+        revert_unsaved_changes();
         g_panel_open.store(false, std::memory_order_relaxed);
         // Suppress game pad briefly for 220ms after closing so the RB+Down release never leaks to game
         g_suppress_game_until_ms.store(GetTickCount64() + 220ull, std::memory_order_relaxed);
@@ -2511,6 +2669,7 @@ void update_slider_from_x(int row_idx, int mx)
         std::lock_guard<std::mutex> lock(g_state_mutex);
         g_vals[id] = v;
     }
+    g_unsaved_changes = true;
     if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
     else g_dirty.store(true, std::memory_order_relaxed);
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -2522,9 +2681,11 @@ void reset_all_to_vanilla()
         std::lock_guard<std::mutex> lock(g_state_mutex);
         std::memset(g_vals, 0, sizeof(g_vals));
     }
+    g_unsaved_changes = true;
     g_dirty.store(true, std::memory_order_relaxed);
-    sync_appearance_targets_from_vals();
-    set_toast(tr(L"已恢复全部原版", L"Reset all sliders to vanilla"));
+    sync_appearance_targets_from_vals(true);
+    logf("Reset all sliders to vanilla preview (slot %d)", g_active_slot);
+    set_toast(tr(L"已恢复原版预览（点【保存】才会永久生效）", L"Reset to vanilla preview (click Save to keep)"));
 }
 
 void switch_slot(int slot)
@@ -2532,27 +2693,33 @@ void switch_slot(int slot)
     // If clicking the ALREADY active slot, never wipe unsaved edits!
     // Use "恢复当前方案" explicitly to reload saved values of the current slot.
     if (slot == g_active_slot) {
-        wchar_t m[64]{};
-        swprintf(m, 64, tr(L"当前已在 方案 %d（如需撤销请点【恢复当前方案】）", L"Already on Slot %d (use Restore Slot to revert)"), slot);
+        wchar_t m[96]{};
+        if (g_unsaved_changes)
+            swprintf(m, 96, tr(L"当前已在 方案 %d（有未保存修改，点保存生效或点恢复撤销）", L"On Slot %d (unsaved edits: Save or Restore)"), slot);
+        else
+            swprintf(m, 96, tr(L"当前已在 方案 %d", L"Already on Slot %d"), slot);
         set_toast(m);
         return;
     }
     if (load_slot_from_ini(slot)) {
+        g_committed_slot = slot;
+        g_unsaved_changes = false;
+        wchar_t sbuf[16]{};
+        swprintf(sbuf, 16, L"%d", slot);
+        WritePrivateProfileStringW(L"General", L"ActiveSlot", sbuf, g_ini_path);
         rebuild_layout();
         wchar_t m[64]{};
         swprintf(m, 64, tr(L"已切换至 方案 %d", L"Loaded Slot %d"), slot);
         set_toast(m);
     } else {
         g_active_slot = slot;
+        g_unsaved_changes = true;
         rebuild_layout();
-        wchar_t m[64]{};
-        swprintf(m, 64, tr(L"已切换至空方案 %d（保留当前参数，点保存写入）", L"Switched to empty Slot %d (press Save to store)"), slot);
-        set_toast(m);
+        wchar_t m[96]{};
+        swprintf(m, 96, tr(L"已切换至空方案 %d（未保存，点保存写入或退出还原）", L"Switched to empty Slot %d (click Save or close to revert)"), slot);
+        set_toast(m, true);
     }
 }
-
-int g_pending_confirm_act = ACT_NONE;
-uint64_t g_pending_confirm_until = 0;
 
 void handle_button(int act)
 {
@@ -2575,13 +2742,15 @@ void handle_button(int act)
         InvalidateRect(g_hwnd, nullptr, FALSE);
     } else if (act == ACT_RESTORE_SLOT) {
         if (load_slot_from_ini(g_active_slot)) {
+            g_committed_slot = g_active_slot;
+            g_unsaved_changes = false;
             wchar_t m[64]{};
             swprintf(m, 64, tr(L"已恢复 方案 %d 已保存的数值", L"Restored saved values of Slot %d"), g_active_slot);
             set_toast(m);
         } else {
             wchar_t m[64]{};
             swprintf(m, 64, tr(L"方案 %d 尚未保存过", L"Slot %d has no saved data yet"), g_active_slot);
-            set_toast(m);
+            set_toast(m, true);
         }
     } else if (act == ACT_RESET_ALL) {
         if (g_pending_confirm_act == act && now < g_pending_confirm_until) {
@@ -2591,12 +2760,15 @@ void handle_button(int act)
         } else {
             g_pending_confirm_act = act;
             g_pending_confirm_until = now + 3000ull;
-            set_toast(tr(L"再按一次确认全部恢复原版！", L"Press again to confirm Reset All!"));
+            set_toast(tr(L"再按一次确认全部恢复原版！", L"Press again to confirm Reset All!"), true);
         }
     } else if (act >= ACT_SLOT1 && act <= ACT_SLOT3) {
         switch_slot(act - ACT_SLOT1 + 1);
     } else if (act == ACT_SAVE) {
         save_slot_to_ini(g_active_slot);
+        g_committed_slot = g_active_slot;
+        g_unsaved_changes = false;
+        rebuild_layout();
         wchar_t m[64]{};
         swprintf(m, 64, tr(L"方案 %d 已保存并永久锁死！", L"Slot %d Saved & Locked!"), g_active_slot);
         set_toast(m);
@@ -2618,6 +2790,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_LBUTTONDBLCLK:
     case WM_LBUTTONDOWN: {
         const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         for (const auto& b : g_buttons) {
@@ -2664,8 +2837,6 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     }
-    case WM_LBUTTONDBLCLK:
-        return 0;
     case WM_MOUSEMOVE: {
         const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (g_drag_slider >= 0) {
@@ -2732,7 +2903,7 @@ void create_overlay_window(HINSTANCE hinst)
                             DEFAULT_PITCH | FF_SWISS, L"Consolas");
 
     WNDCLASSEXW wc{sizeof(wc)};
-    wc.style = CS_DBLCLKS;
+    wc.style = 0;
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = hinst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -2879,6 +3050,7 @@ DWORD WINAPI ui_thread(LPVOID param)
                             std::lock_guard<std::mutex> lock(g_state_mutex);
                             g_vals[sid] = 0.f;
                         }
+                        g_unsaved_changes = true;
                         if (sid >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
                         else g_dirty.store(true, std::memory_order_relaxed);
                         set_toast(tr(L"已归零当前滑条 (X)", L"Slider reset to 0 (X)"));
@@ -2929,6 +3101,10 @@ DWORD WINAPI worker_thread(LPVOID param)
         const uint64_t now = GetTickCount64();
 
         bool need_scan = g_rescan_req.exchange(false, std::memory_order_relaxed);
+        if (!need_scan && g_ped_reloaded.exchange(false, std::memory_order_relaxed)) {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            if (any_nonzero(g_vals)) need_scan = true;
+        }
         if (!need_scan && (now - last_check_ms) >= 2000ull) {
             last_check_ms = now;
             std::lock_guard<std::mutex> lock(g_state_mutex);

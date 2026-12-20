@@ -1,25 +1,27 @@
-## 🆕 v1.2.3 更新说明 / Release Notes
+## 🆕 v1.2.4 更新说明 / Release Notes
 
 ### 简体中文
-- **彻底修复「BuckMe（元交）账户被冻结 / 余额归零」严重 Bug**：
-  - 全部解锁与屏蔽钩子改为严格白名单隔离，**仅对安全屋镜子里的发型、发色、妆容生效**，绝不触碰任何剧情解锁标记、BuckMe 银行状态或其他系统（注：若旧存档已被旧版触发冻结，请读取冻结前的干净存档）。
-- **严格仅在安全屋镜子内生效，零影响美容院**：
-  - 打开真实美容院 / 理发店时自动立即关闭镜子钩子；镜子内同时解除长发「当前毛发太短」小锁限制，美容院保持原版体验。
-- **\$0 免费应用全部发型、发色、创意风格与妆容**：
-  - 拦截商店扣款事务并走零成本入库 + 装备 + `PERSCHAR` 持久化套装写入，**既不扣现金也不动元交**，退镜子与存读档完整保留。
-- **交互与显示体验大幅优化**：
-  - 彻底移除后台按键轮询线程与延迟定时器，发型/发色 100% 走原生应用事件；妆容严格隔离一级/二级菜单，进入二级菜单绝不误触发自动应用。
-  - 预加载已应用外观句柄，退回镜子主界面即时同步新造型，同时离开镜子自动释放资源，**日常游玩零性能开销**。
+- **修复「死亡 / 重新读档后肤色变回原版且无法再调白」Bug**：
+  - 皮肤预设表与眉毛着色表在游戏读档重建或基址迁移时自动检测并重新注册，同时校验当前露西亚外观是否已正确应用自定义皮肤，读档后无需重启即可自动恢复且继续实时调节（日常游玩仍保持零池扫描、零帧率开销）。
+  - 人物外观重建（如死亡读档）时自动重新扫描头部网格，确保 3D 捏脸同步稳定生效。
+- **修复「恢复当前方案 / 全部原版」按钮不生效与肤色冷暖残留 Bug**：
+  - 修复 `||` 短路导致同时变动肤色深浅与冷暖时冷暖值未同步的问题。
+  - 修复鼠标快速双击「全部原版」确认时第二次点击被窗口双击事件吞掉的问题，并将待确认提示改为黄色 `!` 标识。
+  - 恢复、重置、切方案改为强制刷新实时人物（含镜子克隆体）并自动重试，确保原版与已保存方案均可可靠还原。
+- **优化保存逻辑与底部按钮布局**：
+  - **未保存退出自动还原**：调整滑条、按 X 归零、点「全部原版」或切到空方案均为实时预览，不会自动覆盖配置；未点击「保存」直接关闭面板（`F6` / `RB+↓` / `×`）将自动还原回上次保存的方案，并新增当前方案 `*` 号与底栏未保存提示。
+  - **按钮布局更直观**：将醒目的粉色 **「保存并永久锁死当前方案」** 移至滑条下方第一排最左侧，右侧依次为 **「方案 1 / 2 / 3」**；第二排整合 **「恢复当前方案」「全部原版」「重新扫描头部」** 三个辅助操作。
 
 ---
 
 ### English
-- **Fixed Critical "BuckMe Account Frozen / Balance Zeroed" Bug**:
-  - Strictly whitelisted all unlock/block hooks to verified safehouse Mirror appearance items (hairstyles, hair colors, and makeup) ONLY—never touching story flags, BuckMe/bank flags, or any other game system. *(Note: if an existing save was saved while already frozen by an earlier build, please load a clean save from before the freeze.)*
-- **Strict Safehouse Mirror Isolation (Zero Impact on Beauty Salons)**:
-  - Opening any real Barber / Beauty Salon immediately deactivates all Mirror hooks. Also removes the "Current hair is too short" padlock lock inside the Mirror ONLY while keeping Beauty Salons 100% vanilla.
-- **\$0 Free Apply for All Hairstyles, Hair Colors, Creative Styles & Makeup**:
-  - Cancels paid shop transactions and applies via zero-cost inventory booking + equip + `PERSCHAR` outfit persistence—**zero cash or BuckMe balance touched**, fully preserved after exiting the mirror and saving/reloading.
-- **Zero-Delay Controls, Instant Mirror Display & Zero Gameplay Overhead**:
-  - Removed the legacy background input-polling thread and delay timers; Hairstyles/Hair Colors use native UI apply events, and Makeup strictly separates Level-1 and Level-2 menus so entering Makeup never auto-applies slot #1.
-  - Keeps the applied appearance pre-loaded during the Mirror session for instant Mirror main-menu display and releases it cleanly upon exit, with **zero CPU/FPS impact during normal gameplay**.
+- **Fixed "Skin Tone Reverts to Vanilla & Cannot Be Whitened After Death / Save Reload" Bug**:
+  - Automatically detects skin preset table & eyebrow color table rebuild/relocation after death or save reload, re-allocates/re-registers presets cleanly, and verifies that Lucia's live appearance holds the custom skin stack—restoring immediately and staying editable with zero ped-pool scans or FPS overhead during normal gameplay.
+  - Triggers a one-shot head mesh rescan when Lucia's appearance object reloads so 3D face sculpting stays in sync after save reload.
+- **Fixed "Restore Slot / Reset All" Buttons & Skin Warmth Desync**:
+  - Fixed a `||` short-circuit bug where changing both skin tone and skin warmth skipped updating skin warmth.
+  - Fixed fast mouse double-click on "Reset All" confirmation being swallowed by `WM_LBUTTONDBLCLK`, and switched confirmation prompts to amber `!` warnings.
+  - Forced live ped refresh (including Mirror preview clone) with automatic retry and vanilla leftover-skin cleanup on Restore / Reset / Slot Switch.
+- **Improved Save Semantics & Button Layout**:
+  - **Auto-Revert Unsaved Edits on Close**: Adjusting sliders, resetting with `X`, clicking "Reset All", or switching to an empty slot now acts as a live preview only (marked with `*` and an amber footer notice). Closing the panel (`F6` / `RB+↓` / `×`) without clicking **Save** automatically reverts to the last saved slot.
+  - **Cleaner Layout**: Moved the primary pink **Save & Lock Current Slot** button to the top-left position right below the sliders, followed by **Slot 1 / 2 / 3** on Row 1, and grouped **Restore Slot**, **Reset All**, and **Rescan Head** cleanly on Row 2.
