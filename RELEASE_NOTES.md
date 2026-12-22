@@ -1,27 +1,23 @@
-## 🆕 v1.2.4 更新说明 / Release Notes
+## 🆕 v1.2.5 更新说明 / Release Notes
 
 ### 简体中文
-- **修复「死亡 / 重新读档后肤色变回原版且无法再调白」Bug**：
-  - 皮肤预设表与眉毛着色表在游戏读档重建或基址迁移时自动检测并重新注册，同时校验当前露西亚外观是否已正确应用自定义皮肤，读档后无需重启即可自动恢复且继续实时调节（日常游玩仍保持零池扫描、零帧率开销）。
-  - 人物外观重建（如死亡读档）时自动重新扫描头部网格，确保 3D 捏脸同步稳定生效。
-- **修复「恢复当前方案 / 全部原版」按钮不生效与肤色冷暖残留 Bug**：
-  - 修复 `||` 短路导致同时变动肤色深浅与冷暖时冷暖值未同步的问题。
-  - 修复鼠标快速双击「全部原版」确认时第二次点击被窗口双击事件吞掉的问题，并将待确认提示改为黄色 `!` 标识。
-  - 恢复、重置、切方案改为强制刷新实时人物（含镜子克隆体）并自动重试，确保原版与已保存方案均可可靠还原。
-- **优化保存逻辑与底部按钮布局**：
-  - **未保存退出自动还原**：调整滑条、按 X 归零、点「全部原版」或切到空方案均为实时预览，不会自动覆盖配置；未点击「保存」直接关闭面板（`F6` / `RB+↓` / `×`）将自动还原回上次保存的方案，并新增当前方案 `*` 号与底栏未保存提示。
-  - **按钮布局更直观**：将醒目的粉色 **「保存并永久锁死当前方案」** 移至滑条下方第一排最左侧，右侧依次为 **「方案 1 / 2 / 3」**；第二排整合 **「恢复当前方案」「全部原版」「重新扫描头部」** 三个辅助操作。
+- **修复「镜子换完发型/发色/妆容后，存档再读档变回更换前样貌」Bug**：
+  - 严格按固定哈希 `0xD21B3990DF027728` 校验游戏背包入库记录类型（彻底杜绝误学成移除记录类型），读档后地址迁移时在镜子内按需自动重新定位。
+  - 免费入库与装备改用精确外观槽 GUID（`inv_get_guid_under`），并校验引擎物品装备位（`worn=1`）确保真正写入存档背包，同时保持 0 消费、不触碰现金与 BuckMe 银行。
+- **修复「镜子化完妆后，切帽子/头饰或换套装就卸妆」Bug**：
+  - 在角色穿戴完成后同步写入当前套装 `active_outfit`、游戏持久化外观槽 **`kAppearanceOutfit (0x3DB5F65A)`** 并调用 `PERSCHAR::_UPDATE_PERSCHAR_FROM_PED`，退出镜子后再做一次单次复核，换帽子、换套装及存读档均可完整保留妆容与发型。
+- **修复「杰森用镜子会与露西亚合体」Bug**：
+  - 将露西亚与杰森的镜子白名单物品彻底隔离，实时绑定当前角色哈希并在切角色时立即清空残留缓存，同时在捕获镜子预览模型与应用外观前严格校验模型哈希一致，杜绝跨角色串模。
+- **性能确认**：所有新增逻辑均为镜子内/退出镜子单次事件触发，日常游玩零后台线程、零内存扫描、零帧率损耗。
 
 ---
 
 ### English
-- **Fixed "Skin Tone Reverts to Vanilla & Cannot Be Whitened After Death / Save Reload" Bug**:
-  - Automatically detects skin preset table & eyebrow color table rebuild/relocation after death or save reload, re-allocates/re-registers presets cleanly, and verifies that Lucia's live appearance holds the custom skin stack—restoring immediately and staying editable with zero ped-pool scans or FPS overhead during normal gameplay.
-  - Triggers a one-shot head mesh rescan when Lucia's appearance object reloads so 3D face sculpting stays in sync after save reload.
-- **Fixed "Restore Slot / Reset All" Buttons & Skin Warmth Desync**:
-  - Fixed a `||` short-circuit bug where changing both skin tone and skin warmth skipped updating skin warmth.
-  - Fixed fast mouse double-click on "Reset All" confirmation being swallowed by `WM_LBUTTONDBLCLK`, and switched confirmation prompts to amber `!` warnings.
-  - Forced live ped refresh (including Mirror preview clone) with automatic retry and vanilla leftover-skin cleanup on Restore / Reset / Slot Switch.
-- **Improved Save Semantics & Button Layout**:
-  - **Auto-Revert Unsaved Edits on Close**: Adjusting sliders, resetting with `X`, clicking "Reset All", or switching to an empty slot now acts as a live preview only (marked with `*` and an amber footer notice). Closing the panel (`F6` / `RB+↓` / `×`) without clicking **Save** automatically reverts to the last saved slot.
-  - **Cleaner Layout**: Moved the primary pink **Save & Lock Current Slot** button to the top-left position right below the sliders, followed by **Slot 1 / 2 / 3** on Row 1, and grouped **Restore Slot**, **Reset All**, and **Rescan Head** cleanly on Row 2.
+- **Fixed "Mirror Hairstyle / Hair Color / Makeup Reverts After Save & Reload" Bug**:
+  - Strictly validates `add_record_type` against hash `0xD21B3990DF027728` (preventing confusion with the remove/use record type) and automatically re-locates it on-demand inside the Mirror if relocated after a save reload.
+  - Free-books and equips items into their exact wearable appearance slot GUID (`inv_get_guid_under`) and verifies the engine item's `worn=1` bit while remaining 100% free (zero cash or BuckMe interaction).
+- **Fixed "Makeup Disappears When Switching Hats or Outfits" Bug**:
+  - Persists the dressed player ped to BOTH `active_outfit` and the game's dedicated **`kAppearanceOutfit (0x3DB5F65A)`** slot plus `PERSCHAR::_UPDATE_PERSCHAR_FROM_PED` after applying and once again on Mirror exit, keeping makeup and hairstyles intact across hat/outfit swaps and save reloads.
+- **Fixed "Jason Merging with Lucia When Using the Mirror" Bug**:
+  - Strictly isolates Lucia and Jason mirror item sets (`g_lucia_items` / `g_jason_items`), tracks the live player character hash (clearing cached state on character switch), and verifies ped model hashes before capturing or dressing the Mirror preview ped.
+- **Zero Gameplay Overhead**: All persistence and verification checks run strictly as one-shot Mirror apply/exit events—zero background threads, zero memory scans, and zero FPS impact during normal gameplay.

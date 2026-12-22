@@ -1,17 +1,18 @@
 // MirrorUnlock - Clean, minimal safehouse mirror style unlocker (integrated into LuciaFaceSculpt.dll)
 // Strictly Mirror-ONLY; zero background polling threads, zero bank/cash/Beauty-Salon/story-flag side effects:
-//   1. Redirect Mirror catalog queries (kMirrorLucia/Jason -> kBarberLucia/Jason) and classify items into
-//      Hairstyle / Hair Color / Makeup in a strict whitelist (g_mirror_items).
+//   1. Redirect Mirror catalog queries (kMirrorLucia/Jason -> kBarberLucia/Jason) with strict per-character
+//      isolation (g_lucia_items vs g_jason_items, verified live player character hash & ped model).
 //      Opening a real Barber / Beauty Salon immediately clears mirror_active().
-//   2. Allow unlock/visibility queries ONLY for hashes in g_mirror_items (never story/BuckMe flags!),
-//      and clear the Mirror hair-length requirement property (0xD35F809F) ONLY for g_mirror_items.
-//   3. Zero-delay applying & instant Mirror main-menu display:
-//      - Hairstyles / Hair Colors / Creative Styles: triggered 100% by native INVENTORY_APPLY_ITEM_COLLECTION.
-//      - Makeup (which vanilla Mirror doesn't wire to APPLY_ITEM_COLLECTION): triggered on script thread
-//        with 0ms delay ONLY when A/Enter is pressed while actively previewing a Level-2 Makeup item.
-//      - Keeps the applied appearance pre-loaded in memory (g_kept_coll / g_kept_req) so when the Mirror
-//        main menu resets via ADD_INVENTORY_ITEM_TO_PED, it re-dresses the Mirror model on the very next
-//        frame (0ms load time, zero crash risk!).
+//   2. Allow unlock/visibility queries ONLY for the active character's Mirror items (never story/BuckMe flags!),
+//      and clear the Mirror hair-length requirement property (0xD35F809F) ONLY for those items.
+//   3. Zero-delay applying + true Save/Reload & Wardrobe (Hat/Outfit) persistence:
+//      - Validates add_record_type against hash 0xD21B3990DF027728 (never confuses with use_record_type 0xABE0,
+//        auto-reacquires on-demand inside Mirror if relocated after a save reload).
+//      - Books unowned items at $0 directly into their wearable appearance parent/slot, equips via exact slot GUID,
+//        and verifies the inventory item's equipped bit (+0x44 & 1).
+//      - After dressing player_ped, persists to BOTH active_outfit AND kAppearanceOutfit (0x3DB5F65A) +
+//        PERSCHAR::_UPDATE_PERSCHAR_FROM_PED (and re-syncs once after Mirror exit) so hairstyles, hair colors,
+//        and makeup survive Hat/Outfit swaps AND Save/Reload!
 // Target: GTA VI Xbox Series build 1.0.2.1 (SizeOfImage = 184995840, TimeDateStamp = 0x6AF783D4)
 
 #include "mirror_unlock.hpp"
@@ -34,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -49,13 +51,29 @@ constexpr uint32_t kMirrorLucia = 0xF5244559u;
 constexpr uint32_t kInvLucia    = 0xC0000002u;
 constexpr uint32_t kInvJason    = 0xC0000003u;
 
-constexpr uint32_t kKitRefTag       = 0x44E21C90u;
-constexpr uint32_t kBookReason      = 0xE4DF46D5u;
-constexpr uint32_t kEquipReason     = 0xC2BB4AFAu;
-constexpr uint32_t kAnySlot         = 0xA1212100u;
-constexpr uint32_t kHairLenPropHash = 0xD35F809Fu;
+constexpr uint32_t kCharLucia   = 0xD058819Fu;
+constexpr uint32_t kCharJason   = 0x072B3FF4u;
 
-// Category nodes in Lucia's Barber tree (0x1546FB62)
+constexpr uint32_t kAppearanceOutfit = 0x3DB5F65Au; // Dedicated PERSCHAR outfit for hair/color/makeup/beard!
+constexpr uint32_t kKitRefTag        = 0x44E21C90u;
+constexpr uint32_t kBookReason       = 0xE4DF46D5u;
+constexpr uint32_t kEquipReason      = 0xC2BB4AFAu;
+constexpr uint32_t kAnySlot          = 0xA1212100u;
+constexpr uint32_t kHairLenPropHash  = 0xD35F809Fu;
+
+constexpr uint64_t kAddRecordTypeHash = 0xD21B3990DF027728ull; // type_D21B3990DF027728 (at +0x8228 in 64KB block)
+constexpr uintptr_t kTypeBlock        = 0x10000u;
+constexpr uintptr_t kTypeBigBlock     = 0x200000u;
+constexpr uintptr_t kTypeOffset       = 0x8228u;
+
+enum StyleBucket : int {
+    BUCKET_HAIR   = 0,
+    BUCKET_COLOR  = 1,
+    BUCKET_MAKEUP = 2,
+    BUCKET_BEARD  = 3,
+    BUCKET_COUNT  = 4,
+};
+
 constexpr bool is_makeup_node(uint32_t node)
 {
     return node == 0x114C7BD5u || node == 0x77101E3Fu || node == 0x6EA386E6u || node == 0x847F5FEBu;
@@ -66,6 +84,11 @@ constexpr bool is_color_node(uint32_t node)
     return node == 0x692ECC91u || node == 0xAE2A46D2u || node == 0x99274D80u;
 }
 
+constexpr bool is_beard_node(uint32_t node)
+{
+    return node == 0x509DE9C8u || node == 0x67EC88ADu;
+}
+
 // 1. Read-only Mirror catalog hooks
 constexpr uint32_t kRvaGetItemSetEntries      = 0x03E8DA00u;
 constexpr uint32_t kRvaGetItemSubsets         = 0x03E8DD30u;
@@ -73,7 +96,7 @@ constexpr uint32_t kRvaGetItemSubsetEntries   = 0x03E8DCC0u;
 constexpr uint32_t kRvaGetItemSourceList      = 0x03E8DC00u;
 constexpr uint32_t kRvaIsSourceListItem       = 0x03E8E090u;
 
-// 2. Strictly whitelisted (g_mirror_items ONLY) unlock & Mirror hair-length hooks
+// 2. Strictly whitelisted unlock & Mirror hair-length hooks
 constexpr uint32_t kRvaIsItemBlocked          = 0x03E8DFD0u;
 constexpr uint32_t kRvaUnlockIsUnlocked       = 0x044CB870u;
 constexpr uint32_t kRvaUnlockIsVisible        = 0x044CB930u;
@@ -101,12 +124,23 @@ constexpr uint32_t kRvaPlayerIndex            = 0x04501320u;
 constexpr uint32_t kRvaPlayerCharHash         = 0x04500A90u;
 constexpr uint32_t kRvaActivePerscharOutfit   = 0x03E848E0u;
 constexpr uint32_t kRvaCopyCollToPerschar     = 0x03E83650u;
+constexpr uint32_t kRvaCopyAppearanceToColl   = 0x03E835F0u;
+constexpr uint32_t kRvaPerscharIdxFromPed     = 0x04BCDD80u;
+constexpr uint32_t kRvaUpdatePerscharFromPed  = 0x04BDCC80u;
 constexpr uint32_t kRvaRequestOutfitColl      = 0x03E8F4A0u;
 constexpr uint32_t kRvaCopyPedOutfitToColl    = 0x03E83710u;
 constexpr uint32_t kRvaGetAppearanceOfColl    = 0x03E84BB0u;
 constexpr uint32_t kRvaHasOutfitReqLoaded     = 0x03E89020u;
 constexpr uint32_t kRvaApplyInvItemToPed      = 0x03E82A30u;
 constexpr uint32_t kRvaReleaseOutfitColl      = 0x03E8EE50u;
+
+// Engine helpers (verified 1.0.2.1 RVAs)
+constexpr uint32_t kRvaPedOfHandle            = 0x0526E340u;
+constexpr uint32_t kRvaInvManagerPtr          = 0x0A922BD8u;
+constexpr uint32_t kRvaInvOf                  = 0x00B44D50u;
+constexpr uint32_t kRvaIdInit                 = 0x050E1440u;
+constexpr uint32_t kRvaIdOfGuid               = 0x010FF7B0u;
+constexpr uint32_t kRvaItemOfId               = 0x054164A0u;
 
 // Engine functions + prologue checks
 constexpr uint32_t kRvaCollectionLoad = 0x027993D0u;
@@ -146,10 +180,22 @@ struct BookPlace {
     uint32_t quantity = 0;
 };
 
+struct PendingEquip {
+    uint32_t inv = 0;
+    uint32_t item = 0;
+    bool has_place = false;
+    uint64_t parent[2]{};
+    uint32_t slot = 0;
+    int equip_tries = 0;
+    uint64_t next_try_ms = 0;
+    uint64_t deadline_ms = 0;
+};
+
 struct PendingDress {
     bool active = false;
     uint32_t coll = 0;
     uint32_t kit = 0;
+    uint32_t owner_char = 0;
     uint64_t ped_lo = 0;
     uint64_t ped_hi = 0;
     uint64_t req_lo = 0;
@@ -160,6 +206,7 @@ struct PendingDress {
 // Pre-loaded applied appearance kept alive during the Mirror session for 0ms instant Mirror sync!
 struct KeptLook {
     bool ready = false;
+    uint32_t owner_char = 0;
     uint32_t coll = 0;
     uint64_t req_lo = 0;
     uint64_t req_hi = 0;
@@ -216,7 +263,7 @@ void play_confirm_sound()
     PlaySoundW(reinterpret_cast<LPCWSTR>(g_sound_wav.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
 }
 
-// ---- Logging & Helpers -------------------------------------------------------------------------
+// ---- Logging & Memory Helpers ------------------------------------------------------------------
 
 mirror_unlock::LogFn g_ext_log = nullptr;
 mirror_unlock::PanelOpenFn g_is_panel_open = nullptr;
@@ -249,28 +296,28 @@ bool readable(const void* ptr, size_t len)
     return reinterpret_cast<uintptr_t>(ptr) + len <= end;
 }
 
+bool safe_read_mem(uintptr_t addr, void* dst, size_t len)
+{
+    if (addr < 0x10000) return false;
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(addr), dst, len, &got) && got == len;
+}
+
 // ---- Global State ------------------------------------------------------------------------------
 
 uintptr_t g_game_base = 0;
 CollectionLoadFn g_collection_load = nullptr;
 
 std::atomic<uint64_t> g_last_mirror_ms{0};
-std::atomic<uint32_t> g_last_mirror_shop{kMirrorLucia};
+std::atomic<uint32_t> g_mirror_owner_char{0}; // kCharLucia or kCharJason (strict isolation!)
 std::atomic<uint32_t> g_last_preview_item{0};
 std::atomic<uint64_t> g_last_apply_ms{0};
 std::atomic<uint32_t> g_last_apply_item{0};
 std::atomic<uint64_t> g_add_record_type{0};
+std::atomic<uint64_t> g_last_valid_add_type{0};
 
-// Pending free inventory equip (script thread only)
-std::atomic<uint32_t> g_pending_equip_item{0};
-std::atomic<uint32_t> g_pending_equip_inv{0};
-std::atomic<uint64_t> g_pending_equip_deadline_ms{0};
-std::atomic<uint64_t> g_last_equip_try_ms{0};
-
-// Latest applied style per category (at most 1 Hair, 1 Color, 1 Makeup)
-std::atomic<uint32_t> g_applied_hair{0};
-std::atomic<uint32_t> g_applied_color{0};
-std::atomic<uint32_t> g_applied_makeup{0};
+// Latest applied style per bucket for the CURRENT Mirror owner character ONLY
+uint32_t g_applied_bucket[BUCKET_COUNT]{};
 
 std::atomic<uint64_t> g_mirror_ped_lo{0};
 std::atomic<uint64_t> g_mirror_ped_hi{0};
@@ -278,16 +325,24 @@ std::atomic<uint64_t> g_mirror_ped_hi{0};
 // Script-thread-only state (no threads, no mutex contention, zero races!)
 PendingDress g_dress;
 KeptLook g_kept;
-int g_instant_sync_countdown = 0; // counts down frames to re-apply g_kept on Mirror main menu (0ms load!)
+std::vector<PendingEquip> g_pending_equips;
+std::vector<uint32_t> g_session_items; // items applied during current Mirror session (for post-exit equip verify)
+uint32_t g_session_inv = 0;
+uint32_t g_session_char = 0;
+uint64_t g_perschar_sync_at_ms = 0;
+uint64_t g_post_exit_sync_at_ms = 0;
+int g_instant_sync_countdown = 0;
 bool g_prev_a_down = false;
 bool g_prev_b_down = false;
-bool g_in_level2 = false;         // false = Mirror Level-1 main menu, true = Level-2 sub-menu
+bool g_in_level2 = false;
 bool g_on_main_menu = false;
 
+// Strictly separated per-character item sets + category bucket map
 std::mutex g_items_mutex;
-std::unordered_set<uint32_t> g_mirror_items;
-std::unordered_set<uint32_t> g_color_items;
+std::unordered_set<uint32_t> g_lucia_items;
+std::unordered_set<uint32_t> g_jason_items;
 std::unordered_set<uint32_t> g_makeup_items;
+std::unordered_map<uint32_t, int> g_item_bucket;
 
 NativeHandler g_orig_subsets = nullptr;
 NativeHandler g_orig_subset_entries = nullptr;
@@ -316,39 +371,17 @@ constexpr uint32_t mirror_to_barber(uint32_t t)
     if (t == kMirrorJason) return kBarberJason;
     return t;
 }
-
-void touch_mirror(uint32_t shop = 0)
+constexpr uint32_t char_to_inv(uint32_t who)
 {
-    g_last_mirror_ms.store(GetTickCount64(), std::memory_order_relaxed);
-    if (is_mirror_shop(shop))
-        g_last_mirror_shop.store(shop, std::memory_order_relaxed);
+    if (who == kCharLucia) return kInvLucia;
+    if (who == kCharJason) return kInvJason;
+    return 0;
 }
-
-bool mirror_active()
+constexpr uint32_t shop_to_char(uint32_t shop)
 {
-    const uint64_t last = g_last_mirror_ms.load(std::memory_order_relaxed);
-    return last != 0 && (GetTickCount64() - last) < 60000ull;
-}
-
-bool is_mirror_item(uint32_t item)
-{
-    if (!item) return false;
-    std::lock_guard<std::mutex> lock(g_items_mutex);
-    return g_mirror_items.count(item) != 0;
-}
-
-bool is_color_item(uint32_t item)
-{
-    if (!item) return false;
-    std::lock_guard<std::mutex> lock(g_items_mutex);
-    return g_color_items.count(item) != 0;
-}
-
-bool is_makeup_item(uint32_t item)
-{
-    if (!item) return false;
-    std::lock_guard<std::mutex> lock(g_items_mutex);
-    return g_makeup_items.count(item) != 0;
+    if (shop == kMirrorLucia || shop == kBarberLucia) return kCharLucia;
+    if (shop == kMirrorJason || shop == kBarberJason) return kCharJason;
+    return 0;
 }
 
 inline uint32_t arg_u32(const NativeCallContext* c, int i)
@@ -356,7 +389,7 @@ inline uint32_t arg_u32(const NativeCallContext* c, int i)
     return static_cast<uint32_t>(c->args[i]);
 }
 
-// ---- Direct Native Invokers (script thread only) -----------------------------------------------
+// ---- Direct Native & Engine Helpers (script thread only) ---------------------------------------
 
 bool call_native(uint32_t rva, std::initializer_list<uint64_t> args, uint64_t (&res)[4])
 {
@@ -381,6 +414,29 @@ bool call_orig_insert_outfit(uint32_t coll, uint64_t kit_ref)
     return true;
 }
 
+uint32_t current_player_char_hash()
+{
+    uint64_t res[4];
+    if (!call_native(kRvaPlayerIndex, {}, res)) return 0;
+    const uint64_t player = res[0];
+    if (!call_native(kRvaPlayerCharHash, {player}, res)) return 0;
+    return static_cast<uint32_t>(res[0]);
+}
+
+uint64_t ped_model_of_handle(uint64_t lo, uint64_t hi)
+{
+    if (!g_game_base || (!lo && !hi)) return 0;
+    uint64_t handle[2] = {lo, hi};
+    auto ped_of = reinterpret_cast<uint8_t* (*)(uint64_t*)>(g_game_base + kRvaPedOfHandle);
+    uint8_t* ped = ped_of(handle);
+    if (!ped || reinterpret_cast<uintptr_t>(ped) < 0x10000) return 0;
+    uintptr_t arch = 0;
+    uint64_t model = 0;
+    if (!safe_read_mem(reinterpret_cast<uintptr_t>(ped) + 0x20, &arch, 8) || arch < 0x10000) return 0;
+    if (!safe_read_mem(arch + 0x60, &model, 8)) return 0;
+    return model;
+}
+
 void release_kept_look()
 {
     if (g_kept.coll) {
@@ -390,13 +446,20 @@ void release_kept_look()
     g_kept = KeptLook{};
 }
 
-void clear_mirror()
+void clear_mirror(bool schedule_post_exit_sync = false)
 {
+    if (schedule_post_exit_sync && !g_session_items.empty() && g_session_char != 0) {
+        g_post_exit_sync_at_ms = GetTickCount64() + 550ull;
+    } else if (!schedule_post_exit_sync) {
+        g_session_items.clear();
+        g_session_inv = 0;
+        g_session_char = 0;
+        g_post_exit_sync_at_ms = 0;
+    }
     g_last_mirror_ms.store(0, std::memory_order_relaxed);
+    g_mirror_owner_char.store(0, std::memory_order_relaxed);
     g_last_preview_item.store(0, std::memory_order_relaxed);
-    g_applied_hair.store(0, std::memory_order_relaxed);
-    g_applied_color.store(0, std::memory_order_relaxed);
-    g_applied_makeup.store(0, std::memory_order_relaxed);
+    std::memset(g_applied_bucket, 0, sizeof(g_applied_bucket));
     g_mirror_ped_lo.store(0, std::memory_order_relaxed);
     g_mirror_ped_hi.store(0, std::memory_order_relaxed);
     g_instant_sync_countdown = 0;
@@ -405,7 +468,162 @@ void clear_mirror()
     release_kept_look();
 }
 
-// ---- Free Inventory Book + Equip ($0, NEVER touches cash or BuckMe!) ---------------------------
+void touch_mirror(uint32_t shop = 0)
+{
+    const uint32_t live_char = current_player_char_hash();
+    const uint32_t shop_char = shop_to_char(shop);
+    if (shop_char && live_char && shop_char != live_char) {
+        // Ignore a catalog query for the OTHER protagonist so Lucia & Jason can NEVER cross-contaminate!
+        return;
+    }
+    const uint32_t owner = live_char ? live_char : shop_char;
+    const uint32_t prev_owner = g_mirror_owner_char.load(std::memory_order_relaxed);
+    if (prev_owner != 0 && owner != 0 && prev_owner != owner) {
+        logf("Character switched (0x%08X -> 0x%08X), clearing previous Mirror state", prev_owner, owner);
+        clear_mirror(false);
+    }
+    if (owner)
+        g_mirror_owner_char.store(owner, std::memory_order_relaxed);
+    g_last_mirror_ms.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+bool mirror_active()
+{
+    const uint64_t last = g_last_mirror_ms.load(std::memory_order_relaxed);
+    return last != 0 && (GetTickCount64() - last) < 60000ull;
+}
+
+bool is_mirror_item_for_char(uint32_t item, uint32_t who)
+{
+    if (!item) return false;
+    std::lock_guard<std::mutex> lock(g_items_mutex);
+    if (who == kCharLucia) return g_lucia_items.count(item) != 0;
+    if (who == kCharJason) return g_jason_items.count(item) != 0;
+    return false;
+}
+
+bool is_mirror_item(uint32_t item)
+{
+    uint32_t owner = g_mirror_owner_char.load(std::memory_order_relaxed);
+    if (!owner) return false;
+    return is_mirror_item_for_char(item, owner);
+}
+
+bool is_makeup_item(uint32_t item)
+{
+    if (!item) return false;
+    std::lock_guard<std::mutex> lock(g_items_mutex);
+    return g_makeup_items.count(item) != 0;
+}
+
+int bucket_of_item(uint32_t item)
+{
+    std::lock_guard<std::mutex> lock(g_items_mutex);
+    const auto it = g_item_bucket.find(item);
+    return it != g_item_bucket.end() ? it->second : BUCKET_HAIR;
+}
+
+// ---- Verified Add Record Type (0xD21B3990DF027728) ---------------------------------------------
+
+bool is_add_record_type_at(uint64_t p)
+{
+    if (p < 0x10000 || (p & 7) != 0) return false;
+    uint64_t cell[6]{};
+    if (!safe_read_mem(p, cell, sizeof(cell))) return false;
+    return cell[0] == 0 && cell[2] == kAddRecordTypeHash &&
+           (cell[4] >> 32) == (p >> 32) && (cell[5] >> 32) == (p >> 32);
+}
+
+void learn_add_record_type(uint64_t list)
+{
+    const uint64_t cur = g_add_record_type.load(std::memory_order_relaxed);
+    if (cur && is_add_record_type_at(cur))
+        return;
+    if (list < 0x10000 || !readable(reinterpret_cast<const void*>(list), 10 * sizeof(uint64_t)))
+        return;
+    const auto* head = reinterpret_cast<const uint64_t*>(list);
+    for (int i = 0; i < 10; ++i) {
+        const uint64_t q = head[i];
+        if (q < 0x10000 || (q >> 47) || !readable(reinterpret_cast<const void*>(q), 0x30))
+            continue;
+        const auto* r = reinterpret_cast<const uint8_t*>(q);
+        uint64_t type = 0;
+        uint32_t reason = 0, count = 0;
+        std::memcpy(&type, r, 8);
+        std::memcpy(&reason, r + 0x08, 4);
+        std::memcpy(&count, r + 0x28, 4);
+        if (reason != kBookReason || count == 0 || count > 1000)
+            continue;
+        // CRITICAL: strictly verify hash 0xD21B3990DF027728 so we NEVER learn use_record_type (0xABE0)!
+        if (!is_add_record_type_at(type))
+            continue;
+        g_add_record_type.store(type, std::memory_order_relaxed);
+        g_last_valid_add_type.store(type, std::memory_order_relaxed);
+        logf("Learned verified add_record_type=0x%016llX (hash OK)", static_cast<unsigned long long>(type));
+        return;
+    }
+}
+
+// Fast on-demand lookup ONLY called inside Mirror when booking an unowned item and type moved/wasn't learned yet.
+// Checks ONLY +0x8228 inside 2MB / 64KB blocks of private RW memory (<5ms once, ZERO gameplay overhead!).
+uint64_t ensure_add_record_type()
+{
+    uint64_t cur = g_add_record_type.load(std::memory_order_relaxed);
+    if (cur && is_add_record_type_at(cur))
+        return cur;
+
+    // 1. Fast path: check 2MB blocks inside the previous script allocation (~200 reads, <0.2ms)
+    const uint64_t prev = g_last_valid_add_type.load(std::memory_order_relaxed);
+    if (prev) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(prev), &mbi, sizeof(mbi)) &&
+            mbi.State == MEM_COMMIT && mbi.AllocationBase) {
+            uintptr_t start = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+            uintptr_t end = start;
+            for (int r = 0; r < 4096; ++r) {
+                MEMORY_BASIC_INFORMATION reg{};
+                if (!VirtualQuery(reinterpret_cast<const void*>(end), &reg, sizeof(reg)) ||
+                    reg.AllocationBase != mbi.AllocationBase)
+                    break;
+                end = reinterpret_cast<uintptr_t>(reg.BaseAddress) + reg.RegionSize;
+            }
+            for (uintptr_t p = start + kTypeOffset; p + 48 <= end; p += kTypeBigBlock) {
+                if (is_add_record_type_at(p)) {
+                    g_add_record_type.store(p, std::memory_order_relaxed);
+                    g_last_valid_add_type.store(p, std::memory_order_relaxed);
+                    logf("Re-located add_record_type=0x%016llX (fast 2MB check)", static_cast<unsigned long long>(p));
+                    return p;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: check +0x8228 in every 64KB block of committed MEM_PRIVATE PAGE_READWRITE regions
+    uintptr_t a = 0x10000;
+    MEMORY_BASIC_INFORMATION mbi{};
+    while (a < 0x7FFFFFFF0000ull && VirtualQuery(reinterpret_cast<const void*>(a), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const uintptr_t end = base + mbi.RegionSize;
+        if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect == PAGE_READWRITE) {
+            uintptr_t first = ((base + (kTypeBlock - 1)) & ~(kTypeBlock - 1)) + kTypeOffset;
+            if (first >= kTypeBlock && first - kTypeBlock >= base) first -= kTypeBlock;
+            for (uintptr_t p = first; p + 48 <= end; p += kTypeBlock) {
+                if (is_add_record_type_at(p)) {
+                    g_add_record_type.store(p, std::memory_order_relaxed);
+                    g_last_valid_add_type.store(p, std::memory_order_relaxed);
+                    logf("Located add_record_type=0x%016llX (64KB +0x8228 scan)", static_cast<unsigned long long>(p));
+                    return p;
+                }
+            }
+        }
+        if (end <= a) break;
+        a = end;
+    }
+    logf("WARN: add_record_type (0xD21B3990DF027728) not found!");
+    return 0;
+}
+
+// ---- Free Inventory Book + Verified Equip ($0, NEVER touches cash or BuckMe!) ------------------
 
 uint32_t inv_item_qty(uint32_t inv, uint32_t item)
 {
@@ -425,16 +643,41 @@ bool inv_get_guid(uint32_t inv, uint32_t item, uint64_t (&guid)[2])
            (res[0] & 0xFF) != 0 && (guid[0] != 0 || guid[1] != 0);
 }
 
-bool inv_equip_item(uint32_t inv, uint32_t item)
+bool inv_get_guid_under(uint32_t inv, const uint64_t (&parent)[2], uint32_t item, uint32_t slot, uint64_t (&guid)[2])
 {
-    uint64_t guid[2]{};
-    if (!inv_get_guid(inv, item, guid))
-        return false;
+    uint64_t asked[2] = {parent[0], parent[1]};
     uint64_t res[4];
-    if (!call_native(kRvaInvEquipItemWithGuid, {inv, reinterpret_cast<uint64_t>(&guid[0]), 1, kEquipReason}, res))
-        return false;
-    logf("EQUIPPED 0x%08X in inv 0x%08X (free)", item, inv);
-    return true;
+    guid[0] = guid[1] = 0;
+    return call_native(kRvaInvGetGuidFromItemId,
+                       {inv, reinterpret_cast<uint64_t>(&asked[0]), item, slot,
+                        reinterpret_cast<uint64_t>(&guid[0])},
+                       res) &&
+           (res[0] & 0xFF) != 0 && (guid[0] != 0 || guid[1] != 0);
+}
+
+// Reads the engine item object's actual equipped bit (+0x44 & 1): -1 if not found, 0 not worn, 1 worn.
+int inv_item_equipped_bit(uint32_t inv_id, const uint64_t (&guid)[2])
+{
+    if (!g_game_base || (!guid[0] && !guid[1])) return -1;
+    void* manager = nullptr;
+    if (!safe_read_mem(g_game_base + kRvaInvManagerPtr, &manager, 8) || !manager) return -1;
+    auto inv_of = reinterpret_cast<uint8_t* (*)(void*, uint32_t)>(g_game_base + kRvaInvOf);
+    uint8_t* inv = inv_of(manager, inv_id);
+    if (!inv || reinterpret_cast<uintptr_t>(inv) < 0x10000) return -1;
+    uint64_t id[2] = {0, 0};
+    reinterpret_cast<void (*)(uint64_t*, uint32_t)>(g_game_base + kRvaIdInit)(id, 0);
+    reinterpret_cast<void (*)(const uint64_t*, uint64_t*)>(g_game_base + kRvaIdOfGuid)(guid, id);
+    uint8_t* list = nullptr;
+    if (!safe_read_mem(reinterpret_cast<uintptr_t>(inv) + 0x10, &list, 8) || !list) return -1;
+    uint32_t cap = 0;
+    void* arr = nullptr;
+    if (!safe_read_mem(reinterpret_cast<uintptr_t>(list) + 0x60, &cap, 4) ||
+        !safe_read_mem(reinterpret_cast<uintptr_t>(list) + 0x68, &arr, 8) || !arr)
+        return -1;
+    auto item_of_id = reinterpret_cast<const uint8_t* (*)(uint32_t, void*, const uint64_t*)>(g_game_base + kRvaItemOfId);
+    const uint8_t* obj = item_of_id(cap, arr, id);
+    if (!obj || !readable(obj, 0x48)) return -1;
+    return obj[0x44] & 1;
 }
 
 bool inv_find_place(uint32_t inv, uint32_t item, BookPlace& out)
@@ -470,15 +713,13 @@ bool inv_find_place(uint32_t inv, uint32_t item, BookPlace& out)
     return false;
 }
 
-bool inv_book_item(uint32_t inv, uint32_t item)
+bool inv_book_item(uint32_t inv, uint32_t item, const BookPlace* place)
 {
-    const uint64_t rec_type = g_add_record_type.load(std::memory_order_relaxed);
+    const uint64_t rec_type = ensure_add_record_type();
     if (!rec_type)
         return false;
-    BookPlace place{};
-    const bool has_place = inv_find_place(inv, item, place);
     uint32_t pathset = 0xFFFFFFFFu;
-    if (!has_place) {
+    if (!place) {
         uint64_t res[4];
         if (!call_native(kRvaGetItemPathset, {item, kBookReason, 0}, res))
             return false;
@@ -492,102 +733,217 @@ bool inv_book_item(uint32_t inv, uint32_t item)
     std::memcpy(record + 0x24, &item, 4);
     const int32_t count = 1;
     std::memcpy(record + 0x28, &count, 4);
-    if (has_place) {
-        std::memcpy(record + 0x2C, place.parent, 16);
-        std::memcpy(record + 0x3C, &place.slot, 4);
+    if (place) {
+        std::memcpy(record + 0x2C, place->parent, 16);
+        std::memcpy(record + 0x3C, &place->slot, 4);
     }
     std::memcpy(record + 0x40, &pathset, 4);
 
     uint64_t res[4];
     if (!call_native(kRvaInvAddItemByGuid, {inv, reinterpret_cast<uint64_t>(record)}, res))
         return false;
-    logf("FREE-BOOKED 0x%08X into inv 0x%08X (slot=0x%08X, $0)", item, inv, place.slot);
+    logf("FREE-BOOKED 0x%08X into inv 0x%08X (slot=0x%08X, $0, ans=0x%llX)",
+         item, inv, place ? place->slot : 0u, static_cast<unsigned long long>(res[0]));
     return true;
 }
 
-void learn_add_record_type(uint64_t list)
+bool inv_equip_guid(uint32_t inv, uint32_t item, const uint64_t (&guid)[2], uint32_t slot)
 {
-    if (g_add_record_type.load(std::memory_order_relaxed) != 0)
-        return;
-    if (list < 0x10000 || !readable(reinterpret_cast<const void*>(list), 10 * sizeof(uint64_t)))
-        return;
-    const auto* head = reinterpret_cast<const uint64_t*>(list);
-    for (int i = 0; i < 10; ++i) {
-        const uint64_t q = head[i];
-        if (q < 0x10000 || (q >> 47) || !readable(reinterpret_cast<const void*>(q), 0x30))
-            continue;
-        const auto* r = reinterpret_cast<const uint8_t*>(q);
-        uint64_t type = 0;
-        uint32_t reason = 0, count = 0;
-        std::memcpy(&type, r, 8);
-        std::memcpy(&reason, r + 0x08, 4);
-        std::memcpy(&count, r + 0x28, 4);
-        if (reason != kBookReason || count == 0 || count > 1000 || type < 0x10000)
-            continue;
-        g_add_record_type.store(type, std::memory_order_relaxed);
-        logf("Learned add_record_type=0x%016llX", static_cast<unsigned long long>(type));
-        return;
-    }
+    uint64_t g[2] = {guid[0], guid[1]};
+    uint64_t res[4];
+    if (!call_native(kRvaInvEquipItemWithGuid, {inv, reinterpret_cast<uint64_t>(&g[0]), 1, kEquipReason}, res))
+        return false;
+    const int worn_now = inv_item_equipped_bit(inv, guid);
+    logf("EQUIPPED 0x%08X in inv 0x%08X (slot=0x%08X, ans=0x%llX, worn_now=%d)",
+         item, inv, slot, static_cast<unsigned long long>(res[0]), worn_now);
+    return true;
 }
 
-void sync_free_inventory_equip(uint32_t item)
+void queue_free_inventory_equip(uint32_t inv, uint32_t item)
 {
-    const uint32_t inv = (g_last_mirror_shop.load(std::memory_order_relaxed) == kMirrorJason) ? kInvJason : kInvLucia;
-    if (inv_item_qty(inv, item) > 0) {
-        inv_equip_item(inv, item);
-        return;
+    if (!inv || !item) return;
+
+    BookPlace place{};
+    const bool has_place = inv_find_place(inv, item, place);
+    uint64_t guid[2]{};
+    bool has_guid = false;
+    if (has_place) {
+        has_guid = inv_get_guid_under(inv, place.parent, item, place.slot, guid);
+    } else if (inv_item_qty(inv, item) > 0) {
+        has_guid = inv_get_guid(inv, item, guid);
     }
-    if (inv_book_item(inv, item)) {
-        if (!inv_equip_item(inv, item)) {
-            g_pending_equip_inv.store(inv, std::memory_order_relaxed);
-            g_pending_equip_item.store(item, std::memory_order_relaxed);
-            g_pending_equip_deadline_ms.store(GetTickCount64() + 3000ull, std::memory_order_relaxed);
-            g_last_equip_try_ms.store(0, std::memory_order_relaxed);
+
+    if (!has_guid) {
+        // Not present in its wearable appearance slot yet -> book into (place.parent, place.slot) at $0!
+        inv_book_item(inv, item, has_place ? &place : nullptr);
+    } else {
+        // Already in the wearable slot -> equip immediately!
+        inv_equip_guid(inv, item, guid, has_place ? place.slot : 0u);
+    }
+
+    // Queue verification & retry (checks worn bit +0x44 & 1 and equips once booked!)
+    const uint64_t now = GetTickCount64();
+    for (auto& p : g_pending_equips) {
+        if (p.inv == inv && p.item == item) {
+            p.has_place = has_place;
+            if (has_place) {
+                p.parent[0] = place.parent[0];
+                p.parent[1] = place.parent[1];
+                p.slot = place.slot;
+            }
+            p.equip_tries = has_guid ? 1 : 0;
+            p.next_try_ms = now + (has_guid ? 300ull : 120ull);
+            p.deadline_ms = now + 5000ull;
+            return;
         }
     }
+    if (g_pending_equips.size() >= 12)
+        g_pending_equips.erase(g_pending_equips.begin());
+    PendingEquip pe{};
+    pe.inv = inv;
+    pe.item = item;
+    pe.has_place = has_place;
+    if (has_place) {
+        pe.parent[0] = place.parent[0];
+        pe.parent[1] = place.parent[1];
+        pe.slot = place.slot;
+    }
+    pe.equip_tries = has_guid ? 1 : 0;
+    pe.next_try_ms = now + (has_guid ? 300ull : 120ull);
+    pe.deadline_ms = now + 5000ull;
+    g_pending_equips.push_back(pe);
 }
 
-void poll_pending_equip()
+void poll_pending_equips()
 {
-    const uint32_t item = g_pending_equip_item.load(std::memory_order_relaxed);
-    if (!item) return;
+    if (g_pending_equips.empty()) return;
     const uint64_t now = GetTickCount64();
-    if (now < g_last_equip_try_ms.load(std::memory_order_relaxed) + 40ull)
-        return;
-    g_last_equip_try_ms.store(now, std::memory_order_relaxed);
-    if (now > g_pending_equip_deadline_ms.load(std::memory_order_relaxed)) {
-        g_pending_equip_item.store(0, std::memory_order_relaxed);
-        return;
-    }
-    const uint32_t inv = g_pending_equip_inv.load(std::memory_order_relaxed);
-    if (inv_equip_item(inv, item)) {
-        g_pending_equip_item.store(0, std::memory_order_relaxed);
+    for (size_t i = 0; i < g_pending_equips.size(); ) {
+        auto& p = g_pending_equips[i];
+        if (now < p.next_try_ms) {
+            ++i;
+            continue;
+        }
+        uint64_t guid[2]{};
+        const bool found = p.has_place
+                               ? inv_get_guid_under(p.inv, p.parent, p.item, p.slot, guid)
+                               : inv_get_guid(p.inv, p.item, guid);
+        if (found) {
+            const int worn = inv_item_equipped_bit(p.inv, guid);
+            if (worn == 1) {
+                logf("VERIFIED 0x%08X worn=1 in inv 0x%08X (slot=0x%08X)", p.item, p.inv, p.slot);
+                g_pending_equips.erase(g_pending_equips.begin() + static_cast<ptrdiff_t>(i));
+                continue;
+            }
+            if (p.equip_tries < 4) {
+                ++p.equip_tries;
+                inv_equip_guid(p.inv, p.item, guid, p.slot);
+                p.next_try_ms = now + 350ull;
+                ++i;
+                continue;
+            }
+            logf("WARN: 0x%08X in inv 0x%08X still worn=%d after %d tries (qty=%u)",
+                 p.item, p.inv, worn, p.equip_tries, inv_item_qty(p.inv, p.item));
+            g_pending_equips.erase(g_pending_equips.begin() + static_cast<ptrdiff_t>(i));
+            continue;
+        }
+        if (now > p.deadline_ms) {
+            logf("WARN: 0x%08X never appeared in inv 0x%08X slot 0x%08X (qty=%u)",
+                 p.item, p.inv, p.slot, inv_item_qty(p.inv, p.item));
+            g_pending_equips.erase(g_pending_equips.begin() + static_cast<ptrdiff_t>(i));
+            continue;
+        }
+        p.next_try_ms = now + 120ull;
+        ++i;
     }
 }
 
-// ---- Direct Style Apply: Free Inventory Equip + PERSCHAR + Dress BOTH Peds + Keep Pre-Loaded ---
+// ---- PERSCHAR Persistence (Active Outfit + kAppearanceOutfit 0x3DB5F65A + UpdateFromPed) -------
+
+void sync_perschar_from_player_ped(const char* why)
+{
+    uint64_t res[4]{};
+    if (!call_native(kRvaPlayerPedId, {}, res) || (!res[0] && !res[1]))
+        return;
+    const uint64_t ped_lo = res[0], ped_hi = res[1];
+    const uint32_t who = current_player_char_hash();
+    if (who != kCharLucia && who != kCharJason)
+        return;
+
+    bool active_ok = false, app_ok = false, upd_ok = false;
+    uint32_t active_outfit = 0;
+    if (call_native(kRvaActivePerscharOutfit, {who, 0}, res))
+        active_outfit = static_cast<uint32_t>(res[0]);
+
+    // 1. Copy full dressed ped outfit -> active PERSCHAR outfit
+    if (active_outfit && call_native(kRvaRequestOutfitColl, {}, res)) {
+        const uint32_t c1 = static_cast<uint32_t>(res[0]);
+        if (c1 && c1 != 0xFFFFFFFFu) {
+            if (call_native(kRvaCopyPedOutfitToColl, {ped_lo, ped_hi, c1}, res)) {
+                active_ok = call_native(kRvaCopyCollToPerschar, {who, c1, active_outfit}, res);
+            }
+            call_native(kRvaReleaseOutfitColl, {c1}, res);
+        }
+    }
+
+    // 2. Copy ped appearance (hair, hair color, makeup, beard, tattoos) -> kAppearanceOutfit (0x3DB5F65A)!
+    //    This is what Wardrobe (hat / outfit swaps) AND Save/Reload read to keep makeup & hair intact!
+    if (call_native(kRvaRequestOutfitColl, {}, res)) {
+        const uint32_t c2 = static_cast<uint32_t>(res[0]);
+        if (c2 && c2 != 0xFFFFFFFFu) {
+            if (call_native(kRvaCopyAppearanceToColl, {ped_lo, ped_hi, c2}, res) && (res[0] & 0xFF) != 0) {
+                app_ok = call_native(kRvaCopyCollToPerschar, {who, c2, kAppearanceOutfit}, res);
+            }
+            call_native(kRvaReleaseOutfitColl, {c2}, res);
+        }
+    }
+
+    // 3. Flush PERSCHAR state from ped
+    uint64_t idx_res[4]{};
+    if (call_native(kRvaPerscharIdxFromPed, {ped_lo, ped_hi}, idx_res) && (idx_res[0] || idx_res[1])) {
+        upd_ok = call_native(kRvaUpdatePerscharFromPed, {idx_res[0], idx_res[1]}, res);
+    }
+
+    logf("PERSCHAR sync (%s) char=0x%08X outfit=0x%08X active=%d appearance=%d update=%d",
+         why, who, active_outfit, active_ok ? 1 : 0, app_ok ? 1 : 0, upd_ok ? 1 : 0);
+}
+
+// ---- Direct Style Apply: Free Inventory Equip + Dress BOTH Peds + PERSCHAR + Keep Pre-Loaded ---
 
 void apply_kept_look_instant()
 {
     if (!g_kept.ready)
         return;
-    uint64_t res[4]{};
+    const uint32_t live_char = current_player_char_hash();
+    if (!live_char || live_char != g_kept.owner_char) {
+        clear_mirror(false);
+        return;
+    }
+    uint64_t pres[4]{};
+    if (!call_native(kRvaPlayerPedId, {}, pres) || (!pres[0] && !pres[1]))
+        return;
+    const uint64_t p_lo = pres[0], p_hi = pres[1];
+    const uint64_t p_model = ped_model_of_handle(p_lo, p_hi);
+
     const uint64_t m_lo = g_mirror_ped_lo.load(std::memory_order_relaxed);
     const uint64_t m_hi = g_mirror_ped_hi.load(std::memory_order_relaxed);
-    if (m_lo || m_hi) {
+    uint64_t res[4]{};
+    if ((m_lo || m_hi) && p_model != 0 && ped_model_of_handle(m_lo, m_hi) == p_model) {
         call_native(kRvaApplyInvItemToPed, {m_lo, m_hi, g_kept.req_lo, g_kept.req_hi, 0}, res);
     }
-    if (call_native(kRvaPlayerPedId, {}, res) && (res[0] || res[1])) {
-        if (res[0] != m_lo || res[1] != m_hi) {
-            uint64_t r2[4]{};
-            call_native(kRvaApplyInvItemToPed, {res[0], res[1], g_kept.req_lo, g_kept.req_hi, 0}, r2);
-        }
+    if (p_lo != m_lo || p_hi != m_hi) {
+        call_native(kRvaApplyInvItemToPed, {p_lo, p_hi, g_kept.req_lo, g_kept.req_hi, 0}, res);
     }
 }
 
 void start_apply_style(uint32_t style_kit, const char* trigger)
 {
     if (!style_kit || !g_collection_load)
+        return;
+
+    const uint32_t who = current_player_char_hash();
+    const uint32_t inv = char_to_inv(who);
+    if (!who || !inv || !is_mirror_item_for_char(style_kit, who))
         return;
 
     const uint64_t now = GetTickCount64();
@@ -600,15 +956,17 @@ void start_apply_style(uint32_t style_kit, const char* trigger)
     g_last_apply_ms.store(now, std::memory_order_relaxed);
     g_on_main_menu = false;
 
-    if (is_makeup_item(style_kit))
-        g_applied_makeup.store(style_kit, std::memory_order_relaxed);
-    else if (is_color_item(style_kit))
-        g_applied_color.store(style_kit, std::memory_order_relaxed);
-    else
-        g_applied_hair.store(style_kit, std::memory_order_relaxed);
+    const int bucket = bucket_of_item(style_kit);
+    if (bucket >= 0 && bucket < BUCKET_COUNT)
+        g_applied_bucket[bucket] = style_kit;
 
-    // Step 0: Book & equip in player INVENTORY for $0 (zero money/bank touched!)
-    sync_free_inventory_equip(style_kit);
+    g_session_char = who;
+    g_session_inv = inv;
+    if (std::find(g_session_items.begin(), g_session_items.end(), style_kit) == g_session_items.end())
+        g_session_items.push_back(style_kit);
+
+    // Step 0: Book & equip in player INVENTORY for $0 (verified add_record_type + slot GUID + worn bit!)
+    queue_free_inventory_equip(inv, style_kit);
 
     // Release any previous unfinished collection
     if (g_dress.active && g_dress.coll) {
@@ -630,29 +988,15 @@ void start_apply_style(uint32_t style_kit, const char* trigger)
     }
     const uint32_t coll = static_cast<uint32_t>(res[0]);
 
-    // Step 1: Copy current ped outfit + insert latest Hair / Color / Makeup -> persist to PERSCHAR
+    // Step 1: Copy current ped outfit + insert all buckets applied this session (current item LAST so it wins!)
     call_native(kRvaCopyPedOutfitToColl, {ped_lo, ped_hi, coll}, res);
-    const uint32_t h = g_applied_hair.load(std::memory_order_relaxed);
-    const uint32_t c = g_applied_color.load(std::memory_order_relaxed);
-    const uint32_t m = g_applied_makeup.load(std::memory_order_relaxed);
-    if (h) call_orig_insert_outfit(coll, (static_cast<uint64_t>(kKitRefTag) << 32) | h);
-    if (c) call_orig_insert_outfit(coll, (static_cast<uint64_t>(kKitRefTag) << 32) | c);
-    if (m) call_orig_insert_outfit(coll, (static_cast<uint64_t>(kKitRefTag) << 32) | m);
-
-    if (call_native(kRvaPlayerIndex, {}, res)) {
-        const uint64_t player = res[0];
-        if (call_native(kRvaPlayerCharHash, {player}, res)) {
-            const uint32_t who = static_cast<uint32_t>(res[0]);
-            if (who && call_native(kRvaActivePerscharOutfit, {who, 0}, res)) {
-                const uint32_t active_outfit = static_cast<uint32_t>(res[0]);
-                if (active_outfit) {
-                    call_native(kRvaCopyCollToPerschar, {who, coll, active_outfit}, res);
-                }
-            }
-        }
+    for (int b = 0; b < BUCKET_COUNT; ++b) {
+        if (g_applied_bucket[b] && g_applied_bucket[b] != style_kit)
+            call_orig_insert_outfit(coll, (static_cast<uint64_t>(kKitRefTag) << 32) | g_applied_bucket[b]);
     }
+    call_orig_insert_outfit(coll, (static_cast<uint64_t>(kKitRefTag) << 32) | style_kit);
 
-    // Step 2: Async-load outfit appearance and dress onto BOTH player ped AND Mirror preview ped
+    // Step 2: Async-load outfit appearance and dress onto BOTH player ped AND Mirror preview ped (model-verified!)
     alignas(32) const unsigned char zero_del1[32]{};
     alignas(32) const unsigned char zero_del2[32]{};
     if (!g_collection_load(coll, 6, zero_del1, zero_del2)) {
@@ -669,12 +1013,15 @@ void start_apply_style(uint32_t style_kit, const char* trigger)
     g_dress.active = true;
     g_dress.coll = coll;
     g_dress.kit = style_kit;
+    g_dress.owner_char = who;
     g_dress.ped_lo = ped_lo;
     g_dress.ped_hi = ped_hi;
     g_dress.req_lo = res[0];
     g_dress.req_hi = res[1] & 0xFFFFFFFFull;
     g_dress.deadline_ms = now + 5000ull;
-    logf("[%s] Applying 0x%08X (H=0x%08X C=0x%08X M=0x%08X)", trigger, style_kit, h, c, m);
+    logf("[%s] Applying 0x%08X (char=0x%08X H=0x%08X C=0x%08X M=0x%08X B=0x%08X)",
+         trigger, style_kit, who, g_applied_bucket[BUCKET_HAIR], g_applied_bucket[BUCKET_COLOR],
+         g_applied_bucket[BUCKET_MAKEUP], g_applied_bucket[BUCKET_BEARD]);
 }
 
 void poll_apply_style()
@@ -683,22 +1030,37 @@ void poll_apply_style()
         return;
     uint64_t res[4];
     if (call_native(kRvaHasOutfitReqLoaded, {g_dress.req_lo, g_dress.req_hi}, res) && (res[0] & 0xFF) != 0) {
+        const uint32_t live_char = current_player_char_hash();
+        if (live_char != g_dress.owner_char) {
+            call_native(kRvaReleaseOutfitColl, {g_dress.coll}, res);
+            logf("Aborted apply 0x%08X (character changed 0x%08X -> 0x%08X)", g_dress.kit, g_dress.owner_char, live_char);
+            g_dress = PendingDress{};
+            return;
+        }
         uint64_t r1[4]{}, r2[4]{};
         call_native(kRvaApplyInvItemToPed, {g_dress.ped_lo, g_dress.ped_hi, g_dress.req_lo, g_dress.req_hi, 0}, r1);
+
+        const uint64_t p_model = ped_model_of_handle(g_dress.ped_lo, g_dress.ped_hi);
         const uint64_t m_lo = g_mirror_ped_lo.load(std::memory_order_relaxed);
         const uint64_t m_hi = g_mirror_ped_hi.load(std::memory_order_relaxed);
         int ok2 = -1;
-        if ((m_lo || m_hi) && (m_lo != g_dress.ped_lo || m_hi != g_dress.ped_hi)) {
+        if ((m_lo || m_hi) && (m_lo != g_dress.ped_lo || m_hi != g_dress.ped_hi) &&
+            p_model != 0 && ped_model_of_handle(m_lo, m_hi) == p_model) {
             call_native(kRvaApplyInvItemToPed, {m_lo, m_hi, g_dress.req_lo, g_dress.req_hi, 0}, r2);
             ok2 = static_cast<int>(r2[0] & 0xFF);
         }
 
-        // Keep this loaded appearance alive in g_kept (release previous g_kept) for 0ms Mirror sync!
+        // Keep this loaded appearance alive in g_kept (tagged with owner_char!) for 0ms Mirror sync
         release_kept_look();
         g_kept.ready = true;
+        g_kept.owner_char = g_dress.owner_char;
         g_kept.coll = g_dress.coll;
         g_kept.req_lo = g_dress.req_lo;
         g_kept.req_hi = g_dress.req_hi;
+
+        // Schedule PERSCHAR sync (active_outfit + kAppearanceOutfit 0x3DB5F65A + UpdateFromPed)
+        // 250ms AFTER player_ped is dressed so player_ped actually carries the new kits when copied!
+        g_perschar_sync_at_ms = GetTickCount64() + 250ull;
 
         logf("Applied 0x%08X! (player_ok=%d mirror_ok=%d)", g_dress.kit, static_cast<int>(r1[0] & 0xFF), ok2);
         play_confirm_sound();
@@ -712,17 +1074,52 @@ void poll_apply_style()
     }
 }
 
-// Script-thread-only per-frame check (zero background thread, zero delay timers!):
-// 1. Detects A/Enter rising edge ONLY when actively previewing a Level-2 Makeup item (0ms apply!).
-// 2. Detects B/Esc rising edge to leave a sub-menu -> clears preview and keeps Mirror main menu synced in 0ms!
 void poll_mirror_script_frame()
 {
+    const uint64_t now = GetTickCount64();
+
+    // Deferred PERSCHAR sync after dressing completes
+    if (g_perschar_sync_at_ms && now >= g_perschar_sync_at_ms) {
+        g_perschar_sync_at_ms = 0;
+        sync_perschar_from_player_ped("post_apply");
+    }
+
+    // One-shot post-exit verification & PERSCHAR sync (ensures Mirror exit script didn't undo equip or kAppearanceOutfit!)
+    if (g_post_exit_sync_at_ms && now >= g_post_exit_sync_at_ms) {
+        g_post_exit_sync_at_ms = 0;
+        const uint32_t live_char = current_player_char_hash();
+        if (live_char && live_char == g_session_char && g_session_inv) {
+            for (uint32_t it : g_session_items) {
+                BookPlace place{};
+                const bool has_place = inv_find_place(g_session_inv, it, place);
+                uint64_t guid[2]{};
+                const bool found = has_place ? inv_get_guid_under(g_session_inv, place.parent, it, place.slot, guid)
+                                             : inv_get_guid(g_session_inv, it, guid);
+                if (found && inv_item_equipped_bit(g_session_inv, guid) != 1) {
+                    inv_equip_guid(g_session_inv, it, guid, has_place ? place.slot : 0u);
+                }
+            }
+            sync_perschar_from_player_ped("post_exit");
+        }
+        g_session_items.clear();
+        g_session_inv = 0;
+        g_session_char = 0;
+    }
+
     if (!mirror_active()) {
         g_prev_a_down = false;
         g_prev_b_down = false;
         if (g_kept.ready || g_last_preview_item.load(std::memory_order_relaxed) != 0) {
-            clear_mirror();
+            clear_mirror(true);
         }
+        return;
+    }
+
+    // Immediately drop Mirror state if player switched characters (Lucia <-> Jason)
+    const uint32_t owner = g_mirror_owner_char.load(std::memory_order_relaxed);
+    const uint32_t live_char = current_player_char_hash();
+    if (owner && live_char && owner != live_char) {
+        clear_mirror(false);
         return;
     }
 
@@ -744,18 +1141,17 @@ void poll_mirror_script_frame()
 
     // B/ESC pressed:
     // - Inside Level-2 sub-menu -> return to Level-1 Mirror main menu & instant-sync!
-    // - On Level-1 Mirror main menu -> exiting Mirror completely.
+    // - On Level-1 Mirror main menu -> exiting Mirror completely (schedule one-shot post-exit PERSCHAR sync!).
     if (b_down && !g_prev_b_down) {
         g_last_preview_item.store(0, std::memory_order_relaxed);
         if (g_in_level2) {
             g_in_level2 = false;
             g_on_main_menu = true;
             if (g_kept.ready) {
-                g_instant_sync_countdown = 12; // re-apply pre-loaded look cleanly across the transition frames
+                g_instant_sync_countdown = 12;
             }
         } else {
-            // Exiting the Mirror completely from Level-1 main menu -> cleanly reset state immediately!
-            clear_mirror();
+            clear_mirror(true);
             return;
         }
     }
@@ -763,7 +1159,7 @@ void poll_mirror_script_frame()
     // A/Enter pressed:
     // - On Level-1 main menu (!g_in_level2): ONLY enters Level-2 sub-menu, NEVER applies anything!
     // - Inside Level-2 sub-menu (g_in_level2):
-    //     * Hairstyles / Hair Colors / Creative Styles -> handled by native INVENTORY_APPLY_ITEM_COLLECTION.
+    //     * Hairstyles / Hair Colors / Creative Styles / Beards -> handled by native INVENTORY_APPLY_ITEM_COLLECTION.
     //     * Makeup ONLY -> applies immediately here at 0ms!
     if (a_down && !g_prev_a_down) {
         if (!g_in_level2) {
@@ -772,7 +1168,7 @@ void poll_mirror_script_frame()
             g_instant_sync_countdown = 0;
         } else {
             const uint32_t cur = g_last_preview_item.load(std::memory_order_relaxed);
-            if (cur && is_makeup_item(cur)) {
+            if (cur && is_makeup_item(cur) && is_mirror_item(cur)) {
                 start_apply_style(cur, "MAKEUP_ACCEPT");
             }
         }
@@ -781,7 +1177,6 @@ void poll_mirror_script_frame()
     g_prev_a_down = a_down;
     g_prev_b_down = b_down;
 
-    // 0ms pre-loaded Mirror main-menu sync (applies immediately on frame +1, +4, +8 after Mirror reset!)
     if (g_instant_sync_countdown > 0) {
         --g_instant_sync_countdown;
         if (g_on_main_menu && g_kept.ready &&
@@ -813,7 +1208,7 @@ void call_redirecting_mirror_args(NativeCallContext* c, NativeHandler orig)
             break;
         }
         if (is_barber_shop(v)) {
-            clear_mirror();
+            clear_mirror(false);
             break;
         }
     }
@@ -836,14 +1231,18 @@ void detour_set_entries(NativeCallContext* c)
     const uint32_t type32 = static_cast<uint32_t>(orig_type);
     const uint32_t node = arg_u32(c, 1);
     if (is_barber_shop(type32)) {
-        clear_mirror();
+        clear_mirror(false);
         g_orig_set_entries(c);
         return;
     }
     if (is_mirror_shop(type32)) {
         touch_mirror(type32);
+        const bool is_lucia = (type32 == kMirrorLucia);
         const bool mk = is_makeup_node(node);
-        const bool col = is_color_node(node);
+        const int bucket = mk ? BUCKET_MAKEUP
+                              : is_color_node(node) ? BUCKET_COLOR
+                              : is_beard_node(node) ? BUCKET_BEARD
+                                                    : BUCKET_HAIR;
         c->args[0] = mirror_to_barber(type32);
         g_orig_set_entries(c);
         c->args[0] = orig_type;
@@ -851,11 +1250,12 @@ void detour_set_entries(NativeCallContext* c)
             const auto* span = reinterpret_cast<const SetEntrySpan*>(c->result);
             if (span->entries && span->count > 0 && span->count < 10000 && span->stride == sizeof(SetEntry)) {
                 std::lock_guard<std::mutex> lock(g_items_mutex);
+                auto& dst = is_lucia ? g_lucia_items : g_jason_items;
                 for (uint32_t i = 0; i < span->count; ++i) {
                     const uint32_t it = span->entries[i].item;
-                    g_mirror_items.insert(it);
-                    if (mk)  g_makeup_items.insert(it);
-                    if (col) g_color_items.insert(it);
+                    dst.insert(it);
+                    g_item_bucket[it] = bucket;
+                    if (mk && is_lucia) g_makeup_items.insert(it);
                 }
             }
         }
@@ -880,7 +1280,6 @@ void detour_is_blocked(NativeCallContext* c)
         c->result[0] = 0;
 }
 
-// Strictly whitelist to known Mirror appearance items (g_mirror_items) ONLY!
 void force_unlock_in_mirror(NativeCallContext* c)
 {
     if (c->arg_count >= 1 && c->args && c->result && (c->result[0] & 0xFF) == 0 &&
@@ -902,7 +1301,6 @@ bool detour_unlock_check(uint32_t id, const uint8_t* flag, void* transaction)
     return ok;
 }
 
-// Mirror-ONLY hair-length requirement bypass (strictly prop 0xD35F809F on g_mirror_items ONLY).
 void detour_kit_prop(NativeCallContext* c)
 {
     g_orig_kit_prop(c);
@@ -941,7 +1339,8 @@ void detour_validate(NativeCallContext* c)
     g_orig_validate(c);
     if (c->arg_count >= 2 && c->args && c->result && mirror_active()) {
         const uint32_t inv = arg_u32(c, 0);
-        if (inv == kInvLucia || inv == kInvJason) {
+        const uint32_t expected_inv = char_to_inv(g_mirror_owner_char.load(std::memory_order_relaxed));
+        if (expected_inv && inv == expected_inv) {
             const uint32_t item = g_last_preview_item.load(std::memory_order_relaxed);
             if (item && is_mirror_item(item)) {
                 c->result[0] = 0;
@@ -964,17 +1363,20 @@ void detour_apply_coll(NativeCallContext* c)
 }
 
 // 100% pass-through observer (NEVER blocks!):
-// Captures the Mirror preview ped handle, and when the Mirror main menu resets it via
-// ADD_INVENTORY_ITEM_TO_PED, immediately triggers our pre-loaded 0ms g_kept look sync!
+// Captures ONLY a Mirror preview ped whose model hash matches PLAYER_PED_ID() (never the other protagonist!).
 void detour_add_to_ped(NativeCallContext* c)
 {
     g_orig_add_to_ped(c);
     if (mirror_active() && c->arg_count >= 2 && c->args && (c->args[0] || c->args[1])) {
         uint64_t res[4]{};
-        if (call_native(kRvaPlayerPedId, {}, res)) {
+        if (call_native(kRvaPlayerPedId, {}, res) && (res[0] || res[1])) {
             if (c->args[0] != res[0] || c->args[1] != res[1]) {
-                g_mirror_ped_lo.store(c->args[0], std::memory_order_relaxed);
-                g_mirror_ped_hi.store(c->args[1], std::memory_order_relaxed);
+                const uint64_t p_model = ped_model_of_handle(res[0], res[1]);
+                const uint64_t c_model = ped_model_of_handle(c->args[0], c->args[1]);
+                if (p_model != 0 && c_model == p_model) {
+                    g_mirror_ped_lo.store(c->args[0], std::memory_order_relaxed);
+                    g_mirror_ped_hi.store(c->args[1], std::memory_order_relaxed);
+                }
             }
         }
         if (g_on_main_menu && g_kept.ready) {
@@ -1006,8 +1408,8 @@ void on_script_frame()
     if (g_dress.active) {
         poll_apply_style();
     }
-    if (g_pending_equip_item.load(std::memory_order_relaxed) != 0) {
-        poll_pending_equip();
+    if (!g_pending_equips.empty()) {
+        poll_pending_equips();
     }
     poll_mirror_script_frame();
 }
@@ -1078,7 +1480,7 @@ void init(uintptr_t base, LogFn log_fn, PanelOpenFn is_panel_open)
     }
 
     const MH_STATUS applied = MH_ApplyQueued();
-    logf("Integrated MirrorUnlock ready (0ms preloaded sync + script-thread makeup, %d hooks -> %s)",
+    logf("Integrated MirrorUnlock ready (verified $0 booking + PERSCHAR appearance sync + Lucia/Jason isolation, %d hooks -> %s)",
          ok, MH_StatusToString(applied));
 }
 
