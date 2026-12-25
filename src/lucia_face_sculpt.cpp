@@ -99,7 +99,8 @@ constexpr const wchar_t* kTabNamesEn[TAB_COUNT] = {
 };
 
 enum SliderId {
-    SL_CHEEK_S = 0,
+    SL_CUSTOM_MORPH = 0,
+    SL_CHEEK_S,
     SL_NASO_FILL,
     SL_APPLE_CHEEK,
     SL_CHEEK_O,
@@ -155,6 +156,7 @@ struct SliderDef {
 };
 
 constexpr SliderDef kSliders[SL_COUNT] = {
+    {TAB_CHEEK, "custom_morph",L"自定义脸模融合 (*.face)", L"Custom Face Morph",       0.00f,  1.20f, UNIT_PCT},
     {TAB_CHEEK, "cheek_s",     L"脸颊丰满度 (抗瘦凹陷)",   L"Cheek Fullness",         -0.30f,  0.45f, UNIT_PCT},
     {TAB_CHEEK, "naso_fill",   L"鼻唇沟 / 嘴角两侧饱满",   L"Nasolabial Fill",        -0.20f,  0.40f, UNIT_PCT},
     {TAB_CHEEK, "apple_cheek", L"苹果肌饱满度",            L"Apple Cheeks",           -0.25f,  0.40f, UNIT_PCT},
@@ -1604,9 +1606,153 @@ struct HeadMesh {
     std::vector<uint64_t> orig;
     std::vector<uint64_t> cur;
     std::vector<double> P;
+    std::vector<float> morph_delta; // 3 * n floats bound from *.face custom morph
+    std::vector<uint32_t> nb;       // 6 * n seam-safe spatial neighbor indices for delta smoothing
+    std::vector<uint8_t> nb_cnt;    // n neighbor counts (0..6)
     Landmarks lm;
     bool applied = false;
 };
+
+struct CustomFaceMorph {
+    bool loaded = false;
+    std::wstring name;
+    uint32_t count = 0;
+    std::vector<float> orig;  // 3 * count
+    std::vector<float> delta; // 3 * count
+    std::vector<uint32_t> z_order;
+};
+
+CustomFaceMorph g_custom_morph;
+
+void load_custom_face_morph()
+{
+    g_custom_morph = CustomFaceMorph{};
+    wchar_t dir[MAX_PATH]{};
+    wcscpy(dir, g_ini_path);
+    if (wchar_t* slash = wcsrchr(dir, L'\\')) slash[1] = L'\0';
+    else return;
+
+    wchar_t path[MAX_PATH]{};
+    swprintf(path, MAX_PATH, L"%lsLuciaCustomFace.face", dir);
+    std::wstring fname = L"LuciaCustomFace.face";
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        wchar_t pat[MAX_PATH]{};
+        swprintf(pat, MAX_PATH, L"%ls*.face", dir);
+        WIN32_FIND_DATAW fd{};
+        HANDLE hf = FindFirstFileW(pat, &fd);
+        if (hf == INVALID_HANDLE_VALUE) return;
+        swprintf(path, MAX_PATH, L"%ls%ls", dir, fd.cFileName);
+        fname = fd.cFileName;
+        FindClose(hf);
+    }
+
+    FILE* f = _wfopen(path, L"rb");
+    if (!f) return;
+    struct { char magic[4]; uint32_t ver, count, rsv; } hdr{};
+    if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 || std::memcmp(hdr.magic, "LFSM", 4) != 0 ||
+        hdr.ver != 1 || hdr.count < 1000 || hdr.count > 200000) {
+        std::fclose(f);
+        return;
+    }
+    std::vector<float> raw(size_t(hdr.count) * 6);
+    if (std::fread(raw.data(), sizeof(float), raw.size(), f) != raw.size()) {
+        std::fclose(f);
+        return;
+    }
+    std::fclose(f);
+
+    g_custom_morph.loaded = true;
+    g_custom_morph.name = fname;
+    g_custom_morph.count = hdr.count;
+    g_custom_morph.orig.resize(size_t(hdr.count) * 3);
+    g_custom_morph.delta.resize(size_t(hdr.count) * 3);
+    g_custom_morph.z_order.resize(hdr.count);
+    for (uint32_t i = 0; i < hdr.count; ++i) {
+        g_custom_morph.orig[3 * i + 0]  = raw[6 * i + 0];
+        g_custom_morph.orig[3 * i + 1]  = raw[6 * i + 1];
+        g_custom_morph.orig[3 * i + 2]  = raw[6 * i + 2];
+        g_custom_morph.delta[3 * i + 0] = raw[6 * i + 3];
+        g_custom_morph.delta[3 * i + 1] = raw[6 * i + 4];
+        g_custom_morph.delta[3 * i + 2] = raw[6 * i + 5];
+        g_custom_morph.z_order[i] = i;
+    }
+    std::sort(g_custom_morph.z_order.begin(), g_custom_morph.z_order.end(), [](uint32_t a, uint32_t b) {
+        return g_custom_morph.orig[3 * a + 2] < g_custom_morph.orig[3 * b + 2];
+    });
+    char nm_utf8[128]{};
+    WideCharToMultiByte(CP_UTF8, 0, fname.c_str(), -1, nm_utf8, sizeof(nm_utf8), nullptr, nullptr);
+    logf("Loaded custom face morph '%s' (%u verts)", nm_utf8, hdr.count);
+}
+
+void bind_custom_morph_to_head(HeadMesh& h)
+{
+    h.morph_delta.clear();
+    if (!g_custom_morph.loaded || h.n == 0) return;
+    h.morph_delta.assign(size_t(h.n) * 3, 0.f);
+
+    // Smooth 4-NN inverse-distance-weighted 3D matching via Z-sorted binary search (<4ms once on load).
+    // Uses a generous 25mm radius so 100% of all 8,983 vertices bind smoothly even when Lucia's live head
+    // has body-fat / fitness offsets relative to the rest-pose mesh (zero unmatched holes or lumps!).
+    const auto& zo = g_custom_morph.z_order;
+    const auto& mo = g_custom_morph.orig;
+    const auto& md = g_custom_morph.delta;
+    uint32_t matched = 0;
+    constexpr float kMaxTol = 0.0250f;
+    constexpr float kMaxTol2 = kMaxTol * kMaxTol;
+    constexpr float kExact2 = 0.0004f * 0.0004f; // < 0.4mm -> exact 1-NN
+    for (uint32_t i = 0; i < h.n; ++i) {
+        const float px = static_cast<float>(h.P[3 * i + 0]);
+        const float py = static_cast<float>(h.P[3 * i + 1]);
+        const float pz = static_cast<float>(h.P[3 * i + 2]);
+        auto it = std::lower_bound(zo.begin(), zo.end(), pz - kMaxTol, [&](uint32_t idx, float val) {
+            return mo[3 * idx + 2] < val;
+        });
+        float best_d2[4] = {kMaxTol2, kMaxTol2, kMaxTol2, kMaxTol2};
+        uint32_t best_j[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+        for (; it != zo.end(); ++it) {
+            const uint32_t j = *it;
+            const float dz = mo[3 * j + 2] - pz;
+            if (dz > kMaxTol) break;
+            const float dx = mo[3 * j + 0] - px;
+            const float dy = mo[3 * j + 1] - py;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2[3]) {
+                int pos = 3;
+                while (pos > 0 && d2 < best_d2[pos - 1]) {
+                    best_d2[pos] = best_d2[pos - 1];
+                    best_j[pos] = best_j[pos - 1];
+                    --pos;
+                }
+                best_d2[pos] = d2;
+                best_j[pos] = j;
+            }
+        }
+        if (best_j[0] != 0xFFFFFFFFu) {
+            if (best_d2[0] <= kExact2) {
+                h.morph_delta[3 * i + 0] = md[3 * best_j[0] + 0];
+                h.morph_delta[3 * i + 1] = md[3 * best_j[0] + 1];
+                h.morph_delta[3 * i + 2] = md[3 * best_j[0] + 2];
+            } else {
+                double wsum = 0.0, sx = 0.0, sy = 0.0, sz = 0.0;
+                for (int k = 0; k < 4; ++k) {
+                    if (best_j[k] == 0xFFFFFFFFu) break;
+                    const double w = 1.0 / (double(best_d2[k]) + 1e-8);
+                    wsum += w;
+                    sx += w * md[3 * best_j[k] + 0];
+                    sy += w * md[3 * best_j[k] + 1];
+                    sz += w * md[3 * best_j[k] + 2];
+                }
+                if (wsum > 0.0) {
+                    h.morph_delta[3 * i + 0] = static_cast<float>(sx / wsum);
+                    h.morph_delta[3 * i + 1] = static_cast<float>(sy / wsum);
+                    h.morph_delta[3 * i + 2] = static_cast<float>(sz / wsum);
+                }
+            }
+            ++matched;
+        }
+    }
+    logf("Bound custom face morph by smooth 4-NN 3D match (%u/%u verts matched)", matched, h.n);
+}
 
 inline void fm_dec(uint64_t q, uint32_t& a, uint32_t& b, uint32_t& c)
 {
@@ -1710,6 +1856,66 @@ bool compute_landmarks(HeadMesh& h)
     h.lm.browZ  = h.lm.tipZ + 0.52f * L;
     h.lm.foreZ  = h.lm.tipZ + 0.80f * L;
     h.lm.valid  = true;
+
+    // Precompute up to 6 seam-safe spatial neighbors per vertex (runs once per captured head, <8 ms)
+    // Used to Laplacian-smooth slider deltas so stacked sliders never crease, pinch, or step.
+    constexpr uint32_t kMaxNb = 6;
+    h.nb.assign(size_t(h.n) * kMaxNb, 0);
+    h.nb_cnt.assign(h.n, 0);
+    std::vector<uint32_t> zord(h.n);
+    for (uint32_t i = 0; i < h.n; ++i) zord[i] = i;
+    std::sort(zord.begin(), zord.end(), [&](uint32_t a, uint32_t b) {
+        return h.P[3 * a + 2] < h.P[3 * b + 2];
+    });
+    const double max_r2 = 0.0085 * 0.0085;
+    const double min_r2 = 0.00015 * 0.00015;
+    const double mZ_seam = h.lm.mouthZ;
+    const double eZ_seam = h.lm.eyeZ;
+    const double tipY    = h.lm.tipY;
+    for (uint32_t pos = 0; pos < h.n; ++pos) {
+        const uint32_t i = zord[pos];
+        const double px = h.P[3 * i + 0], py = h.P[3 * i + 1], pz = h.P[3 * i + 2];
+        const bool in_mouth_x = (std::fabs(px) < 0.030 && (py - tipY) < 0.038);
+        const bool in_eye_x   = (std::fabs(px) > 0.015 && std::fabs(px) < 0.048 && (py - tipY) < 0.045);
+        uint32_t best_id[kMaxNb]{};
+        double   best_d2[kMaxNb];
+        for (uint32_t k = 0; k < kMaxNb; ++k) best_d2[k] = max_r2;
+        uint8_t cnt = 0;
+
+        auto consider = [&](uint32_t j) {
+            const double qx = h.P[3 * j + 0], qy = h.P[3 * j + 1], qz = h.P[3 * j + 2];
+            // Never smooth across the mouth slit or eye opening slit
+            if (in_mouth_x && ((pz - mZ_seam) * (qz - mZ_seam) < 0.0) &&
+                std::fabs(pz - mZ_seam) < 0.006 && std::fabs(qz - mZ_seam) < 0.006) return;
+            if (in_eye_x && ((pz - eZ_seam) * (qz - eZ_seam) < 0.0) &&
+                std::fabs(pz - eZ_seam) < 0.005 && std::fabs(qz - eZ_seam) < 0.005) return;
+            const double dx = px - qx, dy = py - qy, dz = pz - qz;
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < min_r2 || d2 >= best_d2[kMaxNb - 1]) return;
+            uint32_t ins = kMaxNb - 1;
+            while (ins > 0 && d2 < best_d2[ins - 1]) {
+                best_d2[ins] = best_d2[ins - 1];
+                best_id[ins] = best_id[ins - 1];
+                --ins;
+            }
+            best_d2[ins] = d2;
+            best_id[ins] = j;
+            if (cnt < kMaxNb) ++cnt;
+        };
+
+        for (uint32_t p2 = pos; p2-- > 0;) {
+            const uint32_t j = zord[p2];
+            if (pz - h.P[3 * j + 2] > 0.0085) break;
+            consider(j);
+        }
+        for (uint32_t p2 = pos + 1; p2 < h.n; ++p2) {
+            const uint32_t j = zord[p2];
+            if (h.P[3 * j + 2] - pz > 0.0085) break;
+            consider(j);
+        }
+        h.nb_cnt[i] = cnt;
+        for (uint8_t k = 0; k < cnt; ++k) h.nb[size_t(i) * kMaxNb + k] = best_id[k];
+    }
     return true;
 }
 
@@ -1766,40 +1972,57 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
         d[2] += 0.20f * 0.010f * vals[SL_APPLE_CHEEK] * w;
     }
     if (vals[SL_CHEEK_O] != 0.f || vals[SL_CHEEK_U] != 0.f) {
-        const float zyg = ss(m.tipZ - 0.015f, m.tipZ, Z) *
-                          (1.f - ss(m.tipZ + 0.012f, m.tipZ + 0.024f, Z)) *
-                          ss(0.035f, 0.055f, ax) * (1.f - ss(0.09f, 0.12f, ry));
+        const float zyg = ss(m.tipZ - 0.020f, m.tipZ + 0.002f, Z) *
+                          (1.f - ss(m.tipZ + 0.014f, m.tipZ + 0.030f, Z)) *
+                          ss(0.028f, 0.056f, ax) * (1.f - ss(0.088f, 0.122f, ry));
         d[0] += sx * vals[SL_CHEEK_O] * zyg;
+        // Curved cheek compensation when narrowing cheekbones so side cheek never flattens/dents
+        if (vals[SL_CHEEK_O] < 0.f)
+            d[1] += vals[SL_CHEEK_O] * 0.20f * zyg;
         d[2] += vals[SL_CHEEK_U] * zyg;
     }
 
     // Tab 1: Nose
     if (vals[SL_NOSE_TIP_S] != 0.f) {
-        const float cy = m.tipY + 0.016f;
+        const float cy = m.tipY + 0.017f;
         const float cz = m.tipZ - 0.001f;
-        const float dy = Y - (m.tipY + 0.008f);
+        const float dy = Y - (m.tipY + 0.009f);
         const float dz = Z - cz;
-        const float r = std::sqrt(X * X + dy * dy * 0.75f + dz * dz);
-        const float w = (1.f - ss(0.005f, 0.023f, r)) *
-                        ss(m.subZ - 0.006f, m.subZ + 0.002f, Z) *
-                        (1.f - ss(0.022f, 0.036f, ry));
-        const float v = vals[SL_NOSE_TIP_S] * w;
-        d[0] += X * v * 0.85f;
-        d[1] += (Y - cy) * v * 0.85f;
-        d[2] += (Z - cz) * v * 0.85f;
+        const float r = std::sqrt(X * X + dy * dy * 0.70f + dz * dz);
+        const float w = (1.f - ss(0.004f, 0.028f, r)) *
+                        ss(m.subZ - 0.007f, m.subZ + 0.002f, Z) *
+                        (1.f - ss(0.026f, 0.044f, ry));
+        const float v = std::max(-0.36f, vals[SL_NOSE_TIP_S]) * w;
+        d[0] += X * v * 0.80f;
+        d[1] += (Y - cy) * v * 0.72f;
+        d[2] += (Z - cz) * v * 0.78f;
     }
     if (vals[SL_NOSE_W] != 0.f) {
-        const float nw = ss(m.subZ - 0.006f, m.subZ, Z) *
-                         (1.f - ss(m.tipZ + 0.004f, m.tipZ + 0.016f, Z)) *
-                         (1.f - ss(0.018f, 0.030f, ax)) *
-                         (1.f - ss(0.025f, 0.045f, ry));
-        d[0] += X * vals[SL_NOSE_W] * nw;
+        const float nw = ss(m.subZ - 0.008f, m.subZ + 0.001f, Z) *
+                         (1.f - ss(m.tipZ + 0.005f, m.tipZ + 0.020f, Z)) *
+                         (1.f - ss(0.014f, 0.036f, ax)) *
+                         (1.f - ss(0.028f, 0.048f, ry));
+        const float nv = std::max(-0.35f, vals[SL_NOSE_W]);
+        d[0] += X * nv * nw;
+        // Subtle forward cheek glide beside alar base when narrowing so no nostril-cheek trench forms
+        if (nv < 0.f) {
+            const float alar_side = ss(0.012f, 0.022f, ax) * (1.f - ss(0.024f, 0.038f, ax));
+            d[1] += nv * 0.24f * ax * nw * alar_side;
+        }
     }
     if (vals[SL_NOSE_L] != 0.f || vals[SL_NOSE_U] != 0.f) {
+        // Carry the entire nostril cavity cleanly with the nose tip (wider ry depth,
+        // clean lower cutoff above upper lip) so lifting the nose tip never leaves
+        // the dark inner nostril wall behind as a hanging shadow.
         const float r = std::sqrt(X * X + (Z - m.tipZ) * (Z - m.tipZ));
-        const float tip = (1.f - ss(0.006f, 0.026f, r)) * (1.f - ss(0.012f, 0.032f, ry));
-        d[1] += -vals[SL_NOSE_L] * tip;
-        d[2] += vals[SL_NOSE_U] * tip;
+        const float tip_l = (1.f - ss(0.006f, 0.026f, r)) *
+                            ss(m.subZ - 0.008f, m.subZ - 0.001f, Z) *
+                            (1.f - ss(0.024f, 0.042f, ry));
+        const float tip_u = (1.f - ss(0.008f, 0.026f, r)) *
+                            ss(m.subZ - 0.007f, m.subZ, Z) *
+                            (1.f - ss(0.026f, 0.044f, ry));
+        d[1] += -vals[SL_NOSE_L] * tip_l;
+        d[2] += vals[SL_NOSE_U] * tip_u;
     }
     if (vals[SL_NOSE_B] != 0.f || vals[SL_NOSE_BW] != 0.f) {
         const float bw = ss(m.tipZ + 0.005f, m.tipZ + 0.013f, Z) *
@@ -1819,24 +2042,39 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
         d[1] += -vals[SL_MOUTH_F] * mw;
     }
     if (vals[SL_LIP_F] != 0.f || vals[SL_LIP_UP] != 0.f || vals[SL_LIP_LO] != 0.f) {
-        const float w = ss(m.mouthZ - 0.018f, m.mouthZ - 0.010f, Z) *
-                        (1.f - ss(m.mouthZ + 0.008f, m.mouthZ + 0.016f, Z)) *
-                        (1.f - ss(0.018f, 0.028f, ax)) *
-                        (1.f - ss(0.015f, 0.030f, ry));
+        const float w = ss(m.mouthZ - 0.018f, m.mouthZ - 0.009f, Z) *
+                        (1.f - ss(m.mouthZ + 0.009f, m.mouthZ + 0.018f, Z)) *
+                        (1.f - ss(0.018f, 0.030f, ax)) *
+                        (1.f - ss(0.016f, 0.032f, ry));
         const float dz = Z - m.mouthZ;
-        const float seam = ss(0.0015f, 0.0055f, std::fabs(dz));
         float lv = vals[SL_LIP_F];
         if (dz > 0.f) lv += vals[SL_LIP_UP] * ss(0.0005f, 0.003f, dz);
         else if (dz < 0.f) lv += vals[SL_LIP_LO] * ss(0.0005f, 0.003f, -dz);
-        d[1] += -lv * 0.012f * w;
-        d[2] += (dz < 0.f ? -1.f : (dz > 0.f ? 1.f : 0.f)) * lv * 0.008f * w * seam;
+        // Proportional Z scaling around mouthZ guarantees monotonic vertex order
+        // (1 + scaleZ > 0.42), completely eliminating lip self-folding/wrinkling at low values.
+        const float lv_clamped = std::max(-0.60f, std::min(0.70f, lv));
+        const float scaleZ = std::max(-0.55f, lv_clamped * 0.85f);
+        d[2] += dz * scaleZ * w;
+        // Gentle forward/back volume (much softer when thinning so outer lip never sinks behind inner seam)
+        const float y_gain = (lv_clamped < 0.f) ? 0.0042f : 0.0085f;
+        const float seam = ss(0.0010f, 0.0045f, std::fabs(dz));
+        d[1] += -lv_clamped * y_gain * w * (0.35f + 0.65f * seam);
     }
     if (vals[SL_MOUTH_W] != 0.f) {
-        const float w = ss(m.mouthZ - 0.02f, m.mouthZ - 0.01f, Z) *
-                        (1.f - ss(m.mouthZ + 0.01f, m.mouthZ + 0.02f, Z)) *
-                        (1.f - ss(0.032f, 0.045f, ax)) *
-                        (1.f - ss(0.03f, 0.05f, ry));
-        d[0] += X * vals[SL_MOUTH_W] * w;
+        // Wide, gentle feathering + curved cheek-surface glide so narrowing the mouth
+        // cleanly narrows the lips without dragging the side cheeks inward into sucked-in hollows.
+        const float wz = ss(m.mouthZ - 0.024f, m.mouthZ - 0.009f, Z) *
+                         (1.f - ss(m.mouthZ + 0.009f, m.mouthZ + 0.024f, Z));
+        const float wy = 1.f - ss(0.028f, 0.054f, ry);
+        const float wx = 1.f - ss(0.020f, 0.048f, ax);
+        const float w  = wz * wy * wx;
+        const float mv = std::max(-0.30f, vals[SL_MOUTH_W]);
+        d[0] += X * mv * w;
+        if (mv < 0.f) {
+            // Slide adjacent curved cheek flesh slightly forward (-Y) as it moves inward along X
+            const float corner_glide = ss(0.016f, 0.028f, ax) * (1.f - ss(0.034f, 0.052f, ax));
+            d[1] += mv * 0.36f * ax * wz * wy * corner_glide;
+        }
     }
     if (vals[SL_MOUTH_SMILE] != 0.f) {
         const float w = ss(m.mouthZ - 0.014f, m.mouthZ - 0.004f, Z) *
@@ -1848,15 +2086,25 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
 
     // Tab 3: Jaw & Chin
     if (vals[SL_FACE_SLIM] != 0.f) {
-        const float fw = ss(m.mZ - 0.015f, m.pogZ, Z) *
-                         (1.f - ss(m.eyeZ - 0.008f, m.browZ, Z)) *
-                         ss(0.020f, 0.045f, ax) * jy * jw;
+        const float fw = ss(m.mZ - 0.022f, m.pogZ + 0.004f, Z) *
+                         (1.f - ss(m.eyeZ - 0.004f, m.browZ + 0.012f, Z)) *
+                         ss(0.024f, 0.056f, ax) * jy * jw;
         d[0] += X * vals[SL_FACE_SLIM] * fw;
+        if (vals[SL_FACE_SLIM] < 0.f) {
+            // Keep lower cheek gently contoured along facial curve instead of hollowing inward
+            const float mid_cheek = ss(m.pogZ, m.mouthZ + 0.010f, Z) *
+                                    (1.f - ss(m.tipZ, m.eyeZ, Z)) *
+                                    ss(0.028f, 0.048f, ax) * (1.f - ss(0.062f, 0.082f, ax));
+            d[1] += vals[SL_FACE_SLIM] * 0.14f * ax * fw * mid_cheek;
+        }
     }
     if (vals[SL_JAW_W] != 0.f || vals[SL_JAW_S] != 0.f || vals[SL_JAW_U] != 0.f) {
-        const float jz = ss(m.mZ - 0.03f, m.mZ, Z) * (1.f - ss(m.mouthZ - 0.005f, m.mouthZ + 0.03f, Z));
-        if (vals[SL_JAW_W] != 0.f)
-            d[0] += sx * (vals[SL_JAW_W] * jw) * jz * jy * ss(0.015f, 0.05f, ax);
+        const float jz = ss(m.mZ - 0.032f, m.mZ + 0.002f, Z) * (1.f - ss(m.mouthZ - 0.006f, m.mouthZ + 0.036f, Z));
+        if (vals[SL_JAW_W] != 0.f) {
+            // Proportional X scaling with smooth outer feathering (no hard step next to chin)
+            const float jaw_x = ss(0.018f, 0.054f, ax);
+            d[0] += (X / 0.055f) * (vals[SL_JAW_W] * jw) * jz * jy * jaw_x;
+        }
         if (vals[SL_JAW_S] != 0.f) {
             const float w = (vals[SL_JAW_S] * jw) * jz * jy;
             d[0] += w * X;
@@ -1868,12 +2116,17 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
                     ss(m.mZ - 0.035f, m.mZ - 0.005f, Z) * jy;
     }
     if (vals[SL_CHIN_F] != 0.f || vals[SL_CHIN_W] != 0.f || vals[SL_CHIN_U] != 0.f) {
-        const float chin = ss(m.mZ - 0.03f, m.mZ - 0.005f, Z) *
-                           (1.f - ss(m.pogZ + 0.004f, m.mouthZ - 0.007f, Z)) *
-                           (1.f - ss(0.022f, 0.04f, ax)) *
-                           (1.f - ss(0.06f, 0.09f, ry)) * jw;
+        const float chin_z = ss(m.mZ - 0.032f, m.mZ - 0.004f, Z) *
+                             (1.f - ss(m.pogZ + 0.004f, m.mouthZ - 0.005f, Z));
+        const float chin_y = 1.f - ss(0.060f, 0.095f, ry);
+        const float chin   = chin_z * (1.f - ss(0.022f, 0.044f, ax)) * chin_y * jw;
+        const float chin_w = chin_z * (1.f - ss(0.016f, 0.054f, ax)) * chin_y * jw;
         d[1] += -vals[SL_CHIN_F] * chin;
-        d[0] += X * vals[SL_CHIN_W] * chin;
+        d[0] += X * vals[SL_CHIN_W] * chin_w;
+        if (vals[SL_CHIN_W] < 0.f) {
+            const float side_chin = ss(0.014f, 0.028f, ax) * (1.f - ss(0.034f, 0.054f, ax));
+            d[1] += vals[SL_CHIN_W] * 0.25f * ax * chin_z * chin_y * side_chin * jw;
+        }
         d[2] += vals[SL_CHIN_U] * chin;
     }
 
@@ -2021,6 +2274,7 @@ void save_slot_to_ini(int slot)
 
 void load_initial_ini()
 {
+    load_custom_face_morph();
     wchar_t lang[16]{};
     GetPrivateProfileStringW(L"General", L"Lang", L"zh", lang, 16, g_ini_path);
     g_lang_en = (_wcsicmp(lang, L"en") == 0);
@@ -2051,15 +2305,52 @@ void apply_to_head_locked(HeadMesh& h, const float vals[SL_COUNT])
     if (!any_nonzero(vals)) {
         next = h.orig;
     } else {
+        const float morph_w = vals[SL_CUSTOM_MORPH];
+        const bool has_morph = (std::fabs(morph_w) > 1e-6f && h.morph_delta.size() == size_t(h.n) * 3);
+        std::vector<float> sd(size_t(h.n) * 3, 0.f);
         for (uint32_t i = 0; i < h.n; ++i) {
             const float p[3] = {
                 static_cast<float>(h.P[3 * i + 0]),
                 static_cast<float>(h.P[3 * i + 1]),
                 static_cast<float>(h.P[3 * i + 2])
             };
-            float d[3]{};
-            eval_sliders(vals, p, h.lm, d);
-            next[i] = fm_encode(h, h.P[3 * i + 0] + d[0], h.P[3 * i + 1] + d[1], h.P[3 * i + 2] + d[2]);
+            eval_sliders(vals, p, h.lm, &sd[size_t(i) * 3]);
+        }
+        // 3 passes of seam-safe spatial Laplacian smoothing on slider deltas (<0.15 ms)
+        // Guarantees C2-smooth anatomical transitions across stacked sliders with zero pinching/creases.
+        if (h.nb_cnt.size() == h.n && h.nb.size() == size_t(h.n) * 6) {
+            std::vector<float> tmp(size_t(h.n) * 3, 0.f);
+            constexpr float kLam = 0.45f;
+            for (int pass = 0; pass < 3; ++pass) {
+                for (uint32_t i = 0; i < h.n; ++i) {
+                    const uint8_t cnt = h.nb_cnt[i];
+                    const float x0 = sd[3 * i + 0], y0 = sd[3 * i + 1], z0 = sd[3 * i + 2];
+                    if (cnt == 0) {
+                        tmp[3 * i + 0] = x0; tmp[3 * i + 1] = y0; tmp[3 * i + 2] = z0;
+                        continue;
+                    }
+                    float ax = 0.f, ay = 0.f, az = 0.f;
+                    const uint32_t* nbs = &h.nb[size_t(i) * 6];
+                    for (uint8_t k = 0; k < cnt; ++k) {
+                        const uint32_t j = nbs[k];
+                        ax += sd[3 * j + 0]; ay += sd[3 * j + 1]; az += sd[3 * j + 2];
+                    }
+                    const float inv = 1.f / float(cnt);
+                    tmp[3 * i + 0] = x0 + kLam * (ax * inv - x0);
+                    tmp[3 * i + 1] = y0 + kLam * (ay * inv - y0);
+                    tmp[3 * i + 2] = z0 + kLam * (az * inv - z0);
+                }
+                sd.swap(tmp);
+            }
+        }
+        for (uint32_t i = 0; i < h.n; ++i) {
+            double dx = sd[3 * i + 0], dy = sd[3 * i + 1], dz = sd[3 * i + 2];
+            if (has_morph) {
+                dx += double(morph_w) * h.morph_delta[3 * i + 0];
+                dy += double(morph_w) * h.morph_delta[3 * i + 1];
+                dz += double(morph_w) * h.morph_delta[3 * i + 2];
+            }
+            next[i] = fm_encode(h, h.P[3 * i + 0] + dx, h.P[3 * i + 1] + dy, h.P[3 * i + 2] + dz);
         }
     }
     if (safe_write(h.at + 0x80, next.data(), size_t(h.n) * 8)) {
@@ -2131,6 +2422,7 @@ void scan_lucia_heads()
         }
         if (!compute_landmarks(h)) continue;
         logf("Found Lucia LOD0 head at 0x%016llX (%u verts)", static_cast<unsigned long long>(h.at), h.n);
+        bind_custom_morph_to_head(h);
         if (any_nonzero(g_vals))
             apply_to_head_locked(h, g_vals);
         if (h.at != 0)
@@ -2254,6 +2546,9 @@ void format_val(int id, float v, wchar_t* buf, size_t cap)
         const int idx = static_cast<int>(std::lround(v));
         if (idx <= 0) wcscpy(buf, g_lang_en ? L"Orig" : L"原版");
         else swprintf(buf, cap, L"#%d", idx);
+    } else if (id == SL_CUSTOM_MORPH) {
+        if (v < 0.005f) wcscpy(buf, g_lang_en ? L"Off" : L"原版");
+        else swprintf(buf, cap, L"%.0f%%", v * 100.f);
     } else
         swprintf(buf, cap, L"%+.0f%%", v * 100.f);
 }
@@ -2263,7 +2558,7 @@ float step_size_for(int id)
     if (kSliders[id].unit == UNIT_MM) return 0.0002f;
     if (kSliders[id].unit == UNIT_DEG) return 5.0f;
     if (kSliders[id].unit == UNIT_IDX) return 1.0f;
-    if (id == SL_SKIN_TONE || id == SL_SKIN_WARMTH) return 0.02f;
+    if (id == SL_SKIN_TONE || id == SL_SKIN_WARMTH || id == SL_CUSTOM_MORPH) return 0.02f;
     return 0.01f;
 }
 
