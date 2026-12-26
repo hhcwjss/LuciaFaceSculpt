@@ -1,0 +1,11 @@
+{
+  "author": "hhcwjss (derived from 'Lara croft' by MDUtsho, CC Attribution)",
+  "build": "1.0.2.1",
+  "description": "Lara Croft 2K-baked facial skin albedo and tangent-space normal map projected onto Lucia's native head UV with seamless neck color matching and clean eyelids/brows. Pair with lara_croft.face in LuciaFaceSculpt v1.2.6+.",
+  "files": [
+    "data/ttdb/peds/ttdb_peds_0_3.ttpf/953715153d75447c.png",
+    "data/ttdb/peds/ttdb_peds_2_3.ttpf/8edb5664da38c47e.png"
+  ],
+  "name": "lara-croft-skin",
+  "version": "1.2.6"
+}
