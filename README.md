@@ -41,26 +41,25 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
 ## 📦 Installation (Zero `vicerpf` — Extract & Play)
 
 1. Download the latest **`LuciaFaceSculpt-v*.zip`** from [Releases](../../releases).
-2. Extract all files into your `mods` folder:
-   - `LuciaFaceSculpt.dll` (core mod)
-   - `lucia_eyes.bin` (clean sclera + Ellie / Ice Blue / Silver Grey / 360° live BC7 eye pack)
-   - `vanilla_lucia.skin` (instant vanilla Lucia skin restore)
-   - `ellie_tlou2.face` (**TLOU2 Ellie** single-file 3D morph + 2K baked skin)
-   - `lara_croft.face` (**Tomb Raider Lara Croft** single-file 3D morph + 2K baked skin)
+2. Extract **`LuciaFaceSculpt.dll`** and the **`LuciaFaceSculpt\`** folder directly into your `mods` folder:
    ```text
-   # VODKA
-   <your-vodka-folder>\mods\
-
-   # LMB (larp-more-better)
-   <your-lmb-folder>\mods\
+   <VODKA or LMB folder>\mods\
+   ├── LuciaFaceSculpt.dll              # Core mod DLL (loaded from mods\ root)
+   └── LuciaFaceSculpt\                 # Unified assets, config & logs folder
+       ├── lucia_eyes.bin               # Clean sclera + 360° live BC7 eye pack
+       ├── vanilla_lucia.skin           # Instant vanilla Lucia skin restore
+       ├── LuciaFaceSculpt.ini          # Saved presets (created on first Save)
+       └── face\                        # Custom *.face morph & skin packs
+           ├── ellie_tlou2.face         # TLOU2 Ellie (3D morph + 2K baked skin)
+           └── lara_croft.face          # Tomb Raider Lara Croft (3D morph + 2K baked skin)
    ```
 3. Launch the game in **Borderless Windowed** mode (recommended so the floating overlay displays cleanly on top).
 4. Once Lucia is loaded in-game, press **`F6`** or **`RB + D-Pad Down`**:
    - Use the **Custom Face dropdown** at the top of Tab 1 (**Cheeks**) to hot-swap between **`Vanilla` / `ellie_tlou2` / `lara_croft`** (3D head + 2K skin together);
-   - Open Tab 6 (**Skin / Eyes / Brows**) to live-switch **all 12 female 3D eyebrows** and **Ellie / 360° eye irises**;
+   - Open Tab 6 (**Skin / Eyes / Brows**) to live-switch **all 12 female 3D eyebrows** and **Sage Green / Ice Blue / Silver / 360° eye irises**;
    - Click **Save & Lock Current Slot** to persist your look permanently.
 
-> **Custom `*.face` Support & Creation Guide**: Drop any compatible `LFSM` v1/v2 `.face` file into `mods\` or `mods\faces\` and it will automatically appear in the dropdown.
+> **Custom `*.face` Support & Creation Guide**: Drop any compatible `LFSM` v1/v2 `.face` file into **`mods\LuciaFaceSculpt\face\`** and it will automatically appear in the dropdown (legacy files in `mods\` root are still detected automatically).
 > Want to turn any 3D character model into your own `.face` pack (3D head morph + 2K baked skin)? See the **[📖 Custom `*.face` Creation Guide (with binary spec, UV baking tips & copy-paste AI prompt)](docs/custom-face-guide/README.md)**.
 
 > **Tested Build**: GTA VI VODKA / LMB (`1.0.2.1`, `SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`). Other versions can easily be adapted using the included open-source code.

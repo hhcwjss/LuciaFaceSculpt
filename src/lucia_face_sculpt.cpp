@@ -212,19 +212,33 @@ constexpr SliderDef kSliders[SL_COUNT] = {
 
 std::mutex g_log_mutex;
 FILE* g_log_file = nullptr;
+wchar_t g_dll_dir[MAX_PATH]{};
+wchar_t g_data_dir[MAX_PATH]{};
 wchar_t g_ini_path[MAX_PATH]{};
 
 void init_paths(HMODULE self)
 {
     wchar_t base[MAX_PATH]{};
     GetModuleFileNameW(self, base, MAX_PATH);
+    wcscpy(g_dll_dir, base);
+    if (wchar_t* slash = wcsrchr(g_dll_dir, L'\\')) slash[1] = L'\0';
+    else g_dll_dir[0] = L'\0';
+
+    swprintf(g_data_dir, MAX_PATH, L"%lsLuciaFaceSculpt\\", g_dll_dir);
+    CreateDirectoryW(g_data_dir, nullptr);
+
     wchar_t log_path[MAX_PATH]{};
-    wcscpy(log_path, base);
-    wcscpy(g_ini_path, base);
-    if (wchar_t* dot = wcsrchr(log_path, L'.')) wcscpy(dot, L".log");
-    else wcscat(log_path, L".log");
-    if (wchar_t* dot = wcsrchr(g_ini_path, L'.')) wcscpy(dot, L".ini");
-    else wcscat(g_ini_path, L".ini");
+    swprintf(log_path, MAX_PATH, L"%lsLuciaFaceSculpt.log", g_data_dir);
+    swprintf(g_ini_path, MAX_PATH, L"%lsLuciaFaceSculpt.ini", g_data_dir);
+
+    // Seamless one-time migration from legacy mods\LuciaFaceSculpt.ini if present
+    if (GetFileAttributesW(g_ini_path) == INVALID_FILE_ATTRIBUTES) {
+        wchar_t legacy_ini[MAX_PATH]{};
+        swprintf(legacy_ini, MAX_PATH, L"%lsLuciaFaceSculpt.ini", g_dll_dir);
+        if (GetFileAttributesW(legacy_ini) != INVALID_FILE_ATTRIBUTES)
+            CopyFileW(legacy_ini, g_ini_path, TRUE);
+    }
+
     g_log_file = _wfopen(log_path, L"w");
 }
 
@@ -1718,10 +1732,7 @@ void sync_custom_face_skin_for_sel(int idx)
 void load_all_custom_face_morphs()
 {
     g_custom_morphs.clear();
-    wchar_t dir[MAX_PATH]{};
-    wcscpy(dir, g_ini_path);
-    if (wchar_t* slash = wcsrchr(dir, L'\\')) slash[1] = L'\0';
-    else return;
+    if (!g_data_dir[0] && !g_dll_dir[0]) return;
 
     auto scan_dir = [&](const wchar_t* folder) {
         wchar_t pat[MAX_PATH]{};
@@ -1752,39 +1763,48 @@ void load_all_custom_face_morphs()
         FindClose(hf);
     };
 
-    wchar_t faces_dir[MAX_PATH]{};
-    swprintf(faces_dir, MAX_PATH, L"%lsfaces\\", dir);
-    scan_dir(faces_dir);
-    scan_dir(dir);
+    wchar_t sub[MAX_PATH]{};
+    swprintf(sub, MAX_PATH, L"%lsface\\", g_data_dir);  scan_dir(sub);
+    swprintf(sub, MAX_PATH, L"%lsfaces\\", g_data_dir); scan_dir(sub);
+    scan_dir(g_data_dir);
+    swprintf(sub, MAX_PATH, L"%lsface\\", g_dll_dir);   scan_dir(sub);
+    swprintf(sub, MAX_PATH, L"%lsfaces\\", g_dll_dir);  scan_dir(sub);
+    scan_dir(g_dll_dir);
 
     std::sort(g_custom_morphs.begin(), g_custom_morphs.end(), [](const CustomFaceMorph& a, const CustomFaceMorph& b) {
         return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
     });
-    // Optional vanilla Lucia fallback skin (so switching to Vanilla restores true Lucia even if vicerpf is active)
-    wchar_t van_path[MAX_PATH]{};
-    swprintf(van_path, MAX_PATH, L"%lsvanilla_lucia.skin", dir);
-    if (FILE* vf = _wfopen(van_path, L"rb")) {
-        struct { char magic[4]; uint32_t alb_len, nrm_len; } vh{};
-        if (std::fread(&vh, sizeof(vh), 1, vf) == 1 && std::memcmp(vh.magic, "LFSK", 4) == 0 &&
-            vh.alb_len == 699048u && vh.nrm_len == 1398096u) {
-            std::vector<uint8_t> va(vh.alb_len), vn(vh.nrm_len);
-            if (std::fread(va.data(), 1, va.size(), vf) == va.size() &&
-                std::fread(vn.data(), 1, vn.size(), vf) == vn.size()) {
-                d3d12_tex_swap::set_vanilla_fallback(va.data(), va.size(), vn.data(), vn.size());
-                logf("Loaded vanilla_lucia.skin fallback (alb=%u nrm=%u)", vh.alb_len, vh.nrm_len);
+    // Optional vanilla Lucia fallback skin (check LuciaFaceSculpt\ first, then legacy mods\ root)
+    const wchar_t* van_dirs[2] = { g_data_dir, g_dll_dir };
+    for (const wchar_t* vd : van_dirs) {
+        wchar_t van_path[MAX_PATH]{};
+        swprintf(van_path, MAX_PATH, L"%lsvanilla_lucia.skin", vd);
+        if (FILE* vf = _wfopen(van_path, L"rb")) {
+            struct { char magic[4]; uint32_t alb_len, nrm_len; } vh{};
+            bool ok = false;
+            if (std::fread(&vh, sizeof(vh), 1, vf) == 1 && std::memcmp(vh.magic, "LFSK", 4) == 0 &&
+                vh.alb_len == 699048u && vh.nrm_len == 1398096u) {
+                std::vector<uint8_t> va(vh.alb_len), vn(vh.nrm_len);
+                if (std::fread(va.data(), 1, va.size(), vf) == va.size() &&
+                    std::fread(vn.data(), 1, vn.size(), vf) == vn.size()) {
+                    d3d12_tex_swap::set_vanilla_fallback(va.data(), va.size(), vn.data(), vn.size());
+                    logf("Loaded vanilla_lucia.skin fallback (alb=%u nrm=%u)", vh.alb_len, vh.nrm_len);
+                    ok = true;
+                }
             }
+            std::fclose(vf);
+            if (ok) break;
         }
-        std::fclose(vf);
     }
-    // Load LFE2 512x512 BC7 live eye iris pack (`lucia_eyes.bin`) if present
+    // Load LFE2 512x512 BC7 live eye iris pack (check LuciaFaceSculpt\ first, then legacy mods\ root)
     wchar_t eye_path[MAX_PATH]{};
-    swprintf(eye_path, MAX_PATH, L"%lslucia_eyes.bin", dir);
+    swprintf(eye_path, MAX_PATH, L"%lslucia_eyes.bin", g_data_dir);
     bool eyes_ok = d3d12_tex_swap::load_eye_pack(eye_path);
     if (!eyes_ok) {
-        swprintf(eye_path, MAX_PATH, L"%lsfaces\\lucia_eyes.bin", dir);
+        swprintf(eye_path, MAX_PATH, L"%lslucia_eyes.bin", g_dll_dir);
         eyes_ok = d3d12_tex_swap::load_eye_pack(eye_path);
     }
-    if (eyes_ok) logf("Loaded lucia_eyes.bin (LFE2 clean-sclera Ellie + 360-deg live BC7 eye pack)");
+    if (eyes_ok) logf("Loaded lucia_eyes.bin (LFE2 clean-sclera + 360-deg live BC7 eye pack)");
     else logf("WARN: lucia_eyes.bin (LFE2) not found (live eye iris swap disabled)");
     logf("Total preloaded custom faces: %zu", g_custom_morphs.size());
 }

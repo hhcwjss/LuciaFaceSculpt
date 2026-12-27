@@ -2,8 +2,8 @@
 
 ### 简体中文
 - **全免 `vicerpf` 单文件脸模 + 2K 表皮热切换（`LFSM` v2）**：
-  - 脸模下拉框支持扫描 `mods\` 目录内全部 `*.face` 文件，支持键鼠点击与手柄 `A`/`↑↓` 下拉秒切，**一个 `.face` 文件同时打包 3D 脸型与 2K 烘焙表皮（颜色 + 法线）**，游戏内直接通过 D3D12 贴图上传实时热切换（含 `vanilla_lucia.skin` 一键秒切回露西亚原皮）。
-  - 压缩包内置 **`ellie_tlou2.face`（美末 2 艾莉）** 与 **`lara_croft.face`（古墓丽影 劳拉）**，解压即用，完全无需 `vicerpf` 打补丁。
+  - 脸模下拉框支持扫描 `mods\LuciaFaceSculpt\face\` 目录内全部 `*.face` 文件，支持键鼠点击与手柄 `A`/`↑↓` 下拉秒切，**一个 `.face` 文件同时打包 3D 脸型与 2K 烘焙表皮（颜色 + 法线）**，游戏内直接通过 D3D12 贴图上传实时热切换（含 `vanilla_lucia.skin` 一键秒切回露西亚原皮）。
+  - 压缩包已按 `LuciaFaceSculpt.dll` + `LuciaFaceSculpt\`（含 `face\` 子目录）统一目录打包，内置 **`ellie_tlou2.face`** 与 **`lara_croft.face`**，解压即用，完全无需 `vicerpf` 打补丁。
 - **新增 360° 实时自定义眼瞳 + 眼瞳明暗调节（`lucia_eyes.bin`）**：
   - 内置纯净原版眼白（无发黑/血丝杂纹）+ **美末 2 艾莉同款 2K 眼瞳** + **冰晶蓝 / 冷雾灰** + **360° 全色相实时合成（内置硬件规格 BC7 Mode 6 编码器，耗时 `< 0.8 ms`）** + 独立眼瞳明暗滑条。
 - **新增全 12 款女性 3D 眉毛零延迟实时切换**：
@@ -17,8 +17,8 @@
 
 ### English
 - **Zero-`vicerpf` Single-File Face + 2K Skin Hot-Swapping (`LFSM` v2)**:
-  - Added a real clickable & gamepad-navigable dropdown in Tab 1 (**Cheeks**) that scans all `*.face` files in `mods/`. Each v2 `.face` file bundles both the 3D head morph and 2K-baked skin (albedo + normal) and hot-swaps live on the GPU via D3D12 texture upload—with `vanilla_lucia.skin` for instant vanilla restore.
-  - Bundled **`ellie_tlou2.face` (TLOU2 Ellie)** and **`lara_croft.face` (Tomb Raider Lara Croft)** right inside the release ZIP—just extract to `mods/` and play, zero `vicerpf` patching required.
+  - Added a real clickable & gamepad-navigable dropdown in Tab 1 (**Cheeks**) that scans all `*.face` files in `mods\LuciaFaceSculpt\face\`. Each v2 `.face` file bundles both the 3D head morph and 2K-baked skin (albedo + normal) and hot-swaps live on the GPU via D3D12 texture upload—with `vanilla_lucia.skin` for instant vanilla restore.
+  - Organized cleanly into `LuciaFaceSculpt.dll` + `LuciaFaceSculpt\` (with `face\` subfolder containing **`ellie_tlou2.face`** and **`lara_croft.face`**)—just extract to `mods/` and play, zero `vicerpf` patching required.
 - **Live 360° Custom Eye Iris & Brightness (`lucia_eyes.bin`)**:
   - Preserves 100% bit-exact clean vanilla sclera (zero dark eye-white artifacts) with **TLOU2 Ellie's 2K eye**, **Ice Blue**, **Silver Grey**, **full 360° live custom iris hue** (built-in C++ BC7 Mode 6 encoder, `< 0.8 ms`), and an independent Eye Brightness slider.
 - **All 12 Female 3D Eyebrows — Zero-Delay Pre-Cached Live Switching**:

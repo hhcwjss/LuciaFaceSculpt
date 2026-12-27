@@ -74,7 +74,7 @@ struct LfsmVert {
   - `uint8_t nrm_data[1398096]`
 
 > **如何获取露西亚原版 8,983 顶点参考坐标？**
-> 直接读取本仓库自带的 [`assets/lara_croft.face`](../../assets/lara_croft.face) 或 [`assets/ellie_tlou2.face`](../../assets/ellie_tlou2.face) 中每个顶点的前 3 个 float（`orig_x, orig_y, orig_z`），那就是 100% 精确的露西亚原版 LOD0 头部点云，无需进游戏二次导出！
+> 直接读取本仓库自带的 [`assets/face/lara_croft.face`](../../assets/face/lara_croft.face) 或 [`assets/face/ellie_tlou2.face`](../../assets/face/ellie_tlou2.face) 中每个顶点的前 3 个 float（`orig_x, orig_y, orig_z`），那就是 100% 精确的露西亚原版 LOD0 头部点云，无需进游戏二次导出！
 
 ---
 
@@ -142,7 +142,7 @@ struct LfsmVert {
   ```
 
 ### 第 5 步：放入游戏测试
-1. 把生成的 `my_character.face` 复制到 `mods\`（或 `mods\faces\`）目录。
+1. 把生成的 `my_character.face` 复制到 `mods\LuciaFaceSculpt\face\` 目录。
 2. 进游戏按 **`F6`**（或手柄 **`RB + ↓`**），在第一页「脸颊颧骨」顶部下拉框直接选中 `my_character` 即可实时查看效果。
 3. 可配合「脸模融合强度（`0% ~ 120%`）」和其它 36 项精修滑条进一步微调，满意后点 **【保存】** 锁死。
 
@@ -154,7 +154,7 @@ struct LfsmVert {
 
 ```text
 请帮我把模型文件 <你的角色模型路径> 制作成 LuciaFaceSculpt 的单文件 LFSM v2 脸模 (<角色名>.face)，严格按照仓库里 docs/custom-face-guide/README.zh-CN.md 的规范执行：
-1. 从仓库 assets/lara_croft.face 中读取露西亚原版 8,983 个 LOD0 头部顶点坐标 (orig_xyz) 作为参考底模，从 assets/vanilla_lucia.skin 读取露西亚原版皮肤作为底图。
+1. 从仓库 assets/face/lara_croft.face 中读取露西亚原版 8,983 个 LOD0 头部顶点坐标 (orig_xyz) 作为参考底模，从 assets/vanilla_lucia.skin 读取露西亚原版皮肤作为底图。
 2. 将目标角色头部刚性对齐到露西亚坐标系，再做非刚性拟合 + 安全区域遮罩（颈部、后脑、发际线、眼眶内缘、口腔内部平滑衰减到 0）+ 左右对称与拉普拉斯平滑，生成 delta_xyz。
 3. 将目标角色的脸部颜色贴图和法线贴图烘焙投影到露西亚原版 1024x1024 UV 上：去除画死眉毛与眼窝暗影、保留原版牙齿区域、颈部边缘羽化融合到原版肤色。
 4. 编码为 9 级 mipmap 的 BC1 (699,048 B) 和 BC5 (1,398,096 B)，按 LFSM v2 格式打包为 <角色名>.face，并渲染一张正脸/侧脸预览图给我确认。

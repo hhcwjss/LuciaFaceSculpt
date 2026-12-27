@@ -88,7 +88,9 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 
 Copy-Item $OutDll $Stage
 if (Test-Path (Join-Path $Root "assets")) {
-    Copy-Item (Join-Path $Root "assets\*") $Stage -Force
+    $DataStage = Join-Path $Stage "LuciaFaceSculpt"
+    New-Item -ItemType Directory -Force $DataStage | Out-Null
+    Copy-Item (Join-Path $Root "assets\*") $DataStage -Recurse -Force
 }
 Copy-Item (Join-Path $Root "README.md") $Stage
 Copy-Item (Join-Path $Root "README.zh-CN.md") $Stage

@@ -62,7 +62,7 @@ struct LfsmVert {
 // if (flags & 2): uint32_t len (1398096) + uint8_t bc5_unorm_mips[1398096];
 ```
 
-> **Tip — Getting Lucia's Exact 8,983 Reference Vertices**: Read `orig_x, orig_y, orig_z` directly from [`assets/lara_croft.face`](../../assets/lara_croft.face) or [`assets/ellie_tlou2.face`](../../assets/ellie_tlou2.face). No in-game dump needed!
+> **Tip — Getting Lucia's Exact 8,983 Reference Vertices**: Read `orig_x, orig_y, orig_z` directly from [`assets/face/lara_croft.face`](../../assets/face/lara_croft.face) or [`assets/face/ellie_tlou2.face`](../../assets/face/ellie_tlou2.face). No in-game dump needed!
 
 ---
 
@@ -104,7 +104,7 @@ struct LfsmVert {
            if flags & 1: f.write(struct.pack("<I", len(alb)) + alb)
            if flags & 2: f.write(struct.pack("<I", len(nrm)) + nrm)
    ```
-5. **Drop & Play**: Copy `<name>.face` into `mods\` (or `mods\faces\`), press **`F6`** / **`RB + Down`** in-game, and select it from the Tab 1 dropdown.
+5. **Drop & Play**: Copy `<name>.face` into `mods\LuciaFaceSculpt\face\`, press **`F6`** / **`RB + Down`** in-game, and select it from the Tab 1 dropdown.
 
 ---
 
@@ -112,7 +112,7 @@ struct LfsmVert {
 
 ```text
 Please convert <path-to-character-model> into a single-file LFSM v2 .face pack (<name>.face) for LuciaFaceSculpt, following docs/custom-face-guide/README.md:
-1. Read Lucia's exact 8,983-vertex LOD0 head reference (orig_xyz) from assets/lara_croft.face and her vanilla head skin base from assets/vanilla_lucia.skin.
+1. Read Lucia's exact 8,983-vertex LOD0 head reference (orig_xyz) from assets/face/lara_croft.face and her vanilla head skin base from assets/vanilla_lucia.skin.
 2. Rigidly align the target head to Lucia's coordinate system, perform non-rigid fitting with safe-region masking (fade neck, back of head, hairline, inner eyelids, and mouth interior to 0), symmetrize across X=0, and Laplacian-smooth delta_xyz.
 3. Project/bake the target head's albedo and normal maps onto Lucia's 1024x1024 UV: remove painted-on eyebrows and dark eye-socket shadows, preserve Lucia's vanilla teeth area, and feather neck edges cleanly into the vanilla base skin.
 4. Encode 9-mip BC1_UNORM_SRGB (699,048 B) and BC5_UNORM (1,398,096 B), pack into <name>.face (LFSM v2), and render a front/side preview image for me to verify.
