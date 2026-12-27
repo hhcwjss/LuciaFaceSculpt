@@ -359,6 +359,7 @@ NativeHandler g_orig_insert_outfit = nullptr;
 NativeHandler g_orig_validate = nullptr;
 NativeHandler g_orig_apply_coll = nullptr;
 NativeHandler g_orig_add_to_ped = nullptr;
+NativeHandler g_orig_apply_inv_to_ped = nullptr;
 
 using UnlockCheckFn = bool (*)(uint32_t id, const uint8_t* flag, void* transaction);
 UnlockCheckFn g_orig_unlock_check = nullptr;
@@ -460,8 +461,6 @@ void clear_mirror(bool schedule_post_exit_sync = false)
     g_mirror_owner_char.store(0, std::memory_order_relaxed);
     g_last_preview_item.store(0, std::memory_order_relaxed);
     std::memset(g_applied_bucket, 0, sizeof(g_applied_bucket));
-    g_mirror_ped_lo.store(0, std::memory_order_relaxed);
-    g_mirror_ped_hi.store(0, std::memory_order_relaxed);
     g_instant_sync_countdown = 0;
     g_in_level2 = false;
     g_on_main_menu = false;
@@ -910,6 +909,18 @@ void sync_perschar_from_player_ped(const char* why)
 
 // ---- Direct Style Apply: Free Inventory Equip + Dress BOTH Peds + PERSCHAR + Keep Pre-Loaded ---
 
+bool call_orig_apply_inv_to_ped(uint64_t ped_lo, uint64_t ped_hi, uint64_t req_lo, uint64_t req_hi, uint64_t flag, uint64_t (&out_res)[4])
+{
+    if (g_orig_apply_inv_to_ped) {
+        uint64_t a[5] = {ped_lo, ped_hi, req_lo, req_hi, flag};
+        out_res[0] = out_res[1] = out_res[2] = out_res[3] = 0;
+        NativeCallContext ctx{a, out_res, 5, 0};
+        g_orig_apply_inv_to_ped(&ctx);
+        return true;
+    }
+    return call_native(kRvaApplyInvItemToPed, {ped_lo, ped_hi, req_lo, req_hi, flag}, out_res);
+}
+
 void apply_kept_look_instant()
 {
     if (!g_kept.ready)
@@ -929,10 +940,10 @@ void apply_kept_look_instant()
     const uint64_t m_hi = g_mirror_ped_hi.load(std::memory_order_relaxed);
     uint64_t res[4]{};
     if ((m_lo || m_hi) && p_model != 0 && ped_model_of_handle(m_lo, m_hi) == p_model) {
-        call_native(kRvaApplyInvItemToPed, {m_lo, m_hi, g_kept.req_lo, g_kept.req_hi, 0}, res);
+        call_orig_apply_inv_to_ped(m_lo, m_hi, g_kept.req_lo, g_kept.req_hi, 0, res);
     }
     if (p_lo != m_lo || p_hi != m_hi) {
-        call_native(kRvaApplyInvItemToPed, {p_lo, p_hi, g_kept.req_lo, g_kept.req_hi, 0}, res);
+        call_orig_apply_inv_to_ped(p_lo, p_hi, g_kept.req_lo, g_kept.req_hi, 0, res);
     }
 }
 
@@ -1038,7 +1049,7 @@ void poll_apply_style()
             return;
         }
         uint64_t r1[4]{}, r2[4]{};
-        call_native(kRvaApplyInvItemToPed, {g_dress.ped_lo, g_dress.ped_hi, g_dress.req_lo, g_dress.req_hi, 0}, r1);
+        call_orig_apply_inv_to_ped(g_dress.ped_lo, g_dress.ped_hi, g_dress.req_lo, g_dress.req_hi, 0, r1);
 
         const uint64_t p_model = ped_model_of_handle(g_dress.ped_lo, g_dress.ped_hi);
         const uint64_t m_lo = g_mirror_ped_lo.load(std::memory_order_relaxed);
@@ -1046,7 +1057,7 @@ void poll_apply_style()
         int ok2 = -1;
         if ((m_lo || m_hi) && (m_lo != g_dress.ped_lo || m_hi != g_dress.ped_hi) &&
             p_model != 0 && ped_model_of_handle(m_lo, m_hi) == p_model) {
-            call_native(kRvaApplyInvItemToPed, {m_lo, m_hi, g_dress.req_lo, g_dress.req_hi, 0}, r2);
+            call_orig_apply_inv_to_ped(m_lo, m_hi, g_dress.req_lo, g_dress.req_hi, 0, r2);
             ok2 = static_cast<int>(r2[0] & 0xFF);
         }
 
@@ -1106,6 +1117,12 @@ void poll_mirror_script_frame()
         g_session_char = 0;
     }
 
+    if (g_is_panel_open && g_is_panel_open()) {
+        g_prev_a_down = false;
+        g_prev_b_down = false;
+        return;
+    }
+
     if (!mirror_active()) {
         g_prev_a_down = false;
         g_prev_b_down = false;
@@ -1120,12 +1137,6 @@ void poll_mirror_script_frame()
     const uint32_t live_char = current_player_char_hash();
     if (owner && live_char && owner != live_char) {
         clear_mirror(false);
-        return;
-    }
-
-    if (g_is_panel_open && g_is_panel_open()) {
-        g_prev_a_down = false;
-        g_prev_b_down = false;
         return;
     }
 
@@ -1385,6 +1396,26 @@ void detour_add_to_ped(NativeCallContext* c)
     }
 }
 
+// 100% pass-through observer on APPLY_INVENTORY_ITEM_TO_PED (NEVER blocks!):
+// Captures the Mirror preview clone ped the VERY INSTANT the Mirror spawns & dresses it (even on Level-1 main menu!).
+void detour_apply_inv_to_ped(NativeCallContext* c)
+{
+    g_orig_apply_inv_to_ped(c);
+    if (c->arg_count >= 2 && c->args && (c->args[0] || c->args[1])) {
+        uint64_t res[4]{};
+        if (call_native(kRvaPlayerPedId, {}, res) && (res[0] || res[1])) {
+            if (c->args[0] != res[0] || c->args[1] != res[1]) {
+                const uint64_t p_model = ped_model_of_handle(res[0], res[1]);
+                const uint64_t c_model = ped_model_of_handle(c->args[0], c->args[1]);
+                if (p_model != 0 && c_model == p_model) {
+                    g_mirror_ped_lo.store(c->args[0], std::memory_order_relaxed);
+                    g_mirror_ped_hi.store(c->args[1], std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+}
+
 bool hook_one(uintptr_t base, uint32_t rva, const char* name, void* detour, void** orig)
 {
     void* target = reinterpret_cast<void*>(base + rva);
@@ -1397,13 +1428,469 @@ bool hook_one(uintptr_t base, uint32_t rva, const char* name, void* detour, void
     }
     logf("hooked %s (0x%08X)", name, rva);
     return true;
+    // (kept empty hook end)
+}
+
+// ---- Live 3D Eyebrow Style Switcher for ALL 12 Female Eyebrows in GTA VI (zero vicerpf!) -------
+
+struct FemaleBrowDef {
+    const char* name;
+    uint8_t hash_be[8]; // 8-byte asset hash in zmt byte order
+};
+
+constexpr int kNumFemaleBrows = 12;
+constexpr FemaleBrowDef kFemaleBrows[kNumFemaleBrows] = {
+    {"player_story000_00_browsangle", {0x38,0x1e,0x08,0x9d,0xae,0xa7,0xf1,0x45}}, // 0: Vanilla Angled
+    {"browsflat_fr1_005_long_n",      {0x40,0xbc,0x8a,0xcd,0x24,0x11,0x77,0x69}}, // 1: Flat Long (Ellie)
+    {"browsflat_fr1_007_long_n",      {0xe2,0xed,0x24,0x94,0x00,0x2a,0xb1,0x0d}}, // 2: Flat Long Soft
+    {"browsflat_fr1_004_medium_n",    {0x98,0xc2,0x36,0xe5,0x92,0xa3,0x21,0xca}}, // 3: Flat Medium
+    {"browsflat_fr1_000_short_m",     {0x65,0xe3,0x84,0xb7,0x56,0x86,0xd9,0x6c}}, // 4: Flat Short Full
+    {"browsflat_fr1_003_short_n",     {0x51,0xb1,0x85,0x2c,0x93,0x5a,0x34,0xe5}}, // 5: Flat Short Fine
+    {"browsflat_fr1_008_short_n",     {0x6f,0xbe,0x81,0xc6,0x13,0x88,0xfd,0x0f}}, // 6: Flat Extra Short
+    {"browsround_fr1_002_long_m",     {0x34,0x01,0xe6,0xe2,0xd9,0xdf,0x7e,0xf3}}, // 7: Round Long
+    {"browsround_fr1_000_short_n",    {0xc0,0x47,0xe8,0x44,0x88,0x2b,0x23,0xd6}}, // 8: Round Short 1
+    {"browsround_fr1_001_short_n",    {0xde,0x56,0x84,0xf3,0xde,0x62,0x44,0x5b}}, // 9: Round Short 2
+    {"browsround_fr1_003_short_n",    {0xcc,0xc4,0x32,0x63,0x50,0x04,0x1e,0x0d}}, // 10: Round Short 3
+    {"browsangle_fr1_000_medium_n",   {0x92,0xe5,0xdf,0x1a,0x60,0x27,0x20,0xd2}}, // 11: Classic Angled
+};
+
+// Shared 24-byte companion suffix present immediately after every female eyebrow drawable hash in character_kits_streamed:
+constexpr uint8_t kBrowSufBE[24] = {
+    0xae,0xe7,0xa5,0x99,0x6f,0x61,0xe2,0x1a,
+    0x0c,0x52,0x02,0xba,0xa8,0x63,0xa7,0x5d,
+    0x01,0x5b,0x48,0x01,0xdd,0xe8,0x34,0x89
+};
+constexpr uint8_t kBrowSufLE[24] = {
+    0x1a,0xe2,0x61,0x6f,0x99,0xa5,0xe7,0xae,
+    0x5d,0xa7,0x63,0xa8,0xba,0x02,0x52,0x0c,
+    0x89,0x34,0xe8,0xdd,0x01,0x48,0x5b,0x01
+};
+
+struct BrowRamSlot {
+    uintptr_t addr;
+    bool is_le;
+};
+
+std::mutex g_brow_ram_mtx;
+std::vector<BrowRamSlot> g_brow_slot_a; // In-RAM drawable hash addresses for 0xD970612B (wearable 0xED030E9A)
+std::vector<BrowRamSlot> g_brow_slot_b; // In-RAM drawable hash addresses for 0x95D3E625 (wearable 0x20EAFFA6)
+std::atomic<int> g_brow_scan_state{0};  // 0 = idle, 1 = scanning on one-shot thread, 2 = done
+int  g_brow_ping_pong = 0;
+
+DWORD WINAPI brow_ram_scan_thread(LPVOID)
+{
+    std::vector<BrowRamSlot> found_a, found_b;
+
+    const uint64_t suf0_be = 0x1ae2616f99a5e7aeull; // bytes ae e7 a5 99 6f 61 e2 1a read as little-endian u64
+    const uint64_t suf0_le = 0xaee7a5996f61e21aull; // bytes 1a e2 61 6f 99 a5 e7 ae read as little-endian u64
+    const uint8_t h_a1_be[8] = {0x92,0xe5,0xdf,0x1a,0x60,0x27,0x20,0xd2}; // vanilla 0xD970612B
+    const uint8_t h_a2_be[8] = {0x40,0xbc,0x8a,0xcd,0x24,0x11,0x77,0x69}; // modded 0xD970612B
+    const uint8_t h_b_be[8]  = {0x34,0x01,0xe6,0xe2,0xd9,0xdf,0x7e,0xf3}; // vanilla 0x95D3E625
+    auto rev8 = [](const uint8_t s[8], uint8_t d[8]) { for (int i = 0; i < 8; ++i) d[i] = s[7 - i]; };
+    uint8_t h_a1_le[8], h_a2_le[8], h_b_le[8];
+    rev8(h_a1_be, h_a1_le); rev8(h_a2_be, h_a2_le); rev8(h_b_be, h_b_le);
+
+    const uint64_t t0 = GetTickCount64();
+    const HANDLE hProc = GetCurrentProcess();
+    constexpr size_t kChunk = 4u * 1024u * 1024u;
+    std::vector<uint8_t> buf(kChunk + 32u);
+
+    // Xbox Series X CPU game heap lives in low virtual memory (0x0000000040000000 .. 0x0000000600000000).
+    // Never scan high GPU/D3D12/VODKA host memory (>= 0x0000000800000000), which avoids freezes & page faults!
+    MEMORY_BASIC_INFORMATION mbi{};
+    uintptr_t cur = 0x0000000040000000ull;
+    const uintptr_t max_addr = 0x0000000600000000ull;
+    size_t scanned_mb = 0;
+
+    while (cur < max_addr && VirtualQuery(reinterpret_cast<LPCVOID>(cur), &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const uintptr_t next = base + mbi.RegionSize;
+        const bool rw = (mbi.State == MEM_COMMIT) &&
+                        ((mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) != 0) &&
+                        ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0) &&
+                        mbi.RegionSize >= 4096;
+        if (rw) {
+            const size_t reg_lim = std::min<size_t>(mbi.RegionSize, static_cast<size_t>(max_addr - base));
+            size_t found_here_after_pos = 0;
+            for (size_t pos = 0; pos < reg_lim; pos += kChunk) {
+                const size_t want = std::min(kChunk + 32u, reg_lim - pos);
+                SIZE_T got = 0;
+                if (!ReadProcessMemory(hProc, reinterpret_cast<LPCVOID>(base + pos), buf.data(), want, &got) || got < 32)
+                    continue;
+                scanned_mb += got / (1024u * 1024u);
+                const uint8_t* p = buf.data();
+                const size_t lim = std::min<size_t>(got, kChunk + 24u);
+                for (size_t off = 8; off + 24 <= lim; off += 8) {
+                    uint64_t q = 0;
+                    std::memcpy(&q, p + off, 8);
+                    if (q == suf0_be) {
+                        if (std::memcmp(p + off, kBrowSufBE, 24) == 0) {
+                            const uint8_t* h = p + off - 8;
+                            const uintptr_t real_addr = base + pos + off - 8;
+                            if (std::memcmp(h, h_a1_be, 8) == 0 || std::memcmp(h, h_a2_be, 8) == 0)
+                                found_a.push_back({real_addr, false});
+                            else if (std::memcmp(h, h_b_be, 8) == 0)
+                                found_b.push_back({real_addr, false});
+                        }
+                    } else if (q == suf0_le) {
+                        if (std::memcmp(p + off, kBrowSufLE, 24) == 0) {
+                            const uint8_t* h = p + off - 8;
+                            const uintptr_t real_addr = base + pos + off - 8;
+                            if (std::memcmp(h, h_a1_le, 8) == 0 || std::memcmp(h, h_a2_le, 8) == 0)
+                                found_a.push_back({real_addr, true});
+                            else if (std::memcmp(h, h_b_le, 8) == 0)
+                                found_b.push_back({real_addr, true});
+                        }
+                    }
+                }
+                if (!found_a.empty() && !found_b.empty()) {
+                    if (found_here_after_pos == 0) found_here_after_pos = pos + 16u * 1024u * 1024u;
+                    else if (pos >= found_here_after_pos) break; // Found whole 11.4MB zmt block -> stop early!
+                }
+            }
+            if (!found_a.empty() && !found_b.empty()) break;
+        }
+        if (next <= cur) break;
+        cur = next;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_brow_ram_mtx);
+        g_brow_slot_a = std::move(found_a);
+        g_brow_slot_b = std::move(found_b);
+    }
+    g_brow_scan_state.store(2, std::memory_order_release);
+    logf("[BrowStyle] Async RAM scan done in %llu ms (%zu MB): SlotA(0xED030E9A)=%zu SlotB(0x20EAFFA6)=%zu",
+         static_cast<unsigned long long>(GetTickCount64() - t0), scanned_mb,
+         g_brow_slot_a.size(), g_brow_slot_b.size());
+    return 0;
+}
+
+bool ensure_brow_ram_scan_async()
+{
+    const int st = g_brow_scan_state.load(std::memory_order_acquire);
+    if (st == 2) return true;
+    if (st == 0) {
+        int expected = 0;
+        if (g_brow_scan_state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+            HANDLE th = CreateThread(nullptr, 0, brow_ram_scan_thread, nullptr, 0, nullptr);
+            if (th) CloseHandle(th);
+            else g_brow_scan_state.store(2, std::memory_order_release);
+        }
+    }
+    return false; // Wait non-blockingly until background scan finishes!
+}
+
+void write_brow_hash_to_slots(const std::vector<BrowRamSlot>& slots, const uint8_t hash_be[8])
+{
+    uint8_t hash_le[8];
+    for (int i = 0; i < 8; ++i) hash_le[i] = hash_be[7 - i];
+    for (const auto& s : slots) {
+        const uint8_t* src = s.is_le ? hash_le : hash_be;
+        SIZE_T written = 0;
+        WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<LPVOID>(s.addr), src, 8, &written);
+    }
+}
+
+struct BrowCacheEntry {
+    bool ready = false;
+    uint32_t coll = 0;
+    uint64_t req_lo = 0;
+    uint64_t req_hi = 0;
+};
+
+struct BrowLoader {
+    bool loading = false;
+    int style_idx = -1;
+    uint32_t coll = 0;
+    uint32_t kit = 0;
+    uint64_t req_lo = 0;
+    uint64_t req_hi = 0;
+};
+
+BrowCacheEntry    g_brow_cache[kNumFemaleBrows]{};
+BrowLoader        g_brow_loader{};
+std::atomic<int>  g_want_brow_style{0};
+std::atomic<int>  g_brow_cache_ready_cnt{0};
+std::atomic<bool> g_brow_preload_active{false};
+std::atomic<bool> g_brow_release_pending{false};
+std::atomic<bool> g_brow_commit_pending{false};
+int               g_applied_brow_style = 0;
+void (*g_on_brow_swapped)() = nullptr;
+
+void update_brow_cache_count()
+{
+    int n = 0;
+    for (int i = 0; i < kNumFemaleBrows; ++i)
+        if (g_brow_cache[i].ready) ++n;
+    g_brow_cache_ready_cnt.store(n, std::memory_order_relaxed);
+}
+
+bool apply_cached_brow_sync(int idx)
+{
+    if (idx < 0 || idx >= kNumFemaleBrows || !g_brow_cache[idx].ready)
+        return false;
+    if (current_player_char_hash() != kCharLucia)
+        return false;
+
+    uint64_t pres[4]{};
+    if (!call_native(kRvaPlayerPedId, {}, pres) || (!pres[0] && !pres[1]))
+        return false;
+    const uint64_t p_lo = pres[0], p_hi = pres[1];
+    const uint64_t p_model = ped_model_of_handle(p_lo, p_hi);
+    if (!p_model)
+        return false;
+
+    uint64_t r1[4]{}, r2[4]{};
+    call_orig_apply_inv_to_ped(p_lo, p_hi, g_brow_cache[idx].req_lo, g_brow_cache[idx].req_hi, 0, r1);
+
+    const uint64_t m_lo = g_mirror_ped_lo.load(std::memory_order_relaxed);
+    const uint64_t m_hi = g_mirror_ped_hi.load(std::memory_order_relaxed);
+    int ok2 = -1;
+    if ((m_lo || m_hi) && (m_lo != p_lo || m_hi != p_hi) && ped_model_of_handle(m_lo, m_hi) == p_model) {
+        call_orig_apply_inv_to_ped(m_lo, m_hi, g_brow_cache[idx].req_lo, g_brow_cache[idx].req_hi, 0, r2);
+        ok2 = static_cast<int>(r2[0] & 0xFF);
+    }
+
+    g_applied_brow_style = idx;
+    logf("[BrowStyle] Instant sync #%d (%s) (player_ok=%d mirror_ok=%d)",
+         idx, kFemaleBrows[idx].name, static_cast<int>(r1[0] & 0xFF), ok2);
+    if (g_on_brow_swapped) g_on_brow_swapped();
+    return true;
+}
+
+void pin_active_brow_hash_in_ram(int idx)
+{
+    if (idx <= 0 || idx >= kNumFemaleBrows)
+        return;
+    if (g_brow_scan_state.load(std::memory_order_acquire) != 2)
+        return;
+    std::lock_guard<std::mutex> lock(g_brow_ram_mtx);
+    if (!g_brow_slot_a.empty()) write_brow_hash_to_slots(g_brow_slot_a, kFemaleBrows[idx].hash_be);
+    if (!g_brow_slot_b.empty()) write_brow_hash_to_slots(g_brow_slot_b, kFemaleBrows[idx].hash_be);
+}
+
+void release_all_brow_cache_now()
+{
+    // Pin both SlotA & SlotB in RAM to the active/saved eyebrow so re-entering Mirror,
+    // Wardrobe outfit swaps, or cutscene clones ALWAYS resolve the exact saved eyebrow!
+    pin_active_brow_hash_in_ram(g_applied_brow_style);
+
+    int released = 0;
+    uint64_t res[4]{};
+    for (int i = 0; i < kNumFemaleBrows; ++i) {
+        if (g_brow_cache[i].ready) {
+            if (g_brow_cache[i].coll)
+                call_native(kRvaReleaseOutfitColl, {g_brow_cache[i].coll}, res);
+            g_brow_cache[i] = BrowCacheEntry{};
+            ++released;
+        }
+    }
+    g_brow_cache_ready_cnt.store(0, std::memory_order_relaxed);
+    if (released > 0)
+        logf("[BrowStyle] Released %d cached eyebrow collection(s) on panel close (active #%d pinned in RAM)",
+             released, g_applied_brow_style);
+}
+
+bool start_brow_cache_load(int idx, uint64_t ped_lo, uint64_t ped_hi)
+{
+    if (idx < 0 || idx >= kNumFemaleBrows || g_brow_cache[idx].ready || g_brow_loader.loading)
+        return false;
+
+    uint32_t kit = 0x2E50B2E8u; // Style 0: Lucia's untouched Vanilla Angled brow
+    if (idx > 0) {
+        if (!ensure_brow_ram_scan_async())
+            return false; // Wait cleanly for one-shot background scan (runs once per launch)
+        std::lock_guard<std::mutex> lock(g_brow_ram_mtx);
+        const bool has_a = !g_brow_slot_a.empty();
+        const bool has_b = !g_brow_slot_b.empty();
+        if (has_a && has_b) {
+            // Alternate SlotA/SlotB so consecutive loads always use distinct kit IDs;
+            // because g_brow_loader.loading is guaranteed false here, RAM is NEVER modified during an active load!
+            g_brow_ping_pong ^= 1;
+            if (g_brow_ping_pong == 0) {
+                write_brow_hash_to_slots(g_brow_slot_a, kFemaleBrows[idx].hash_be);
+                kit = 0xED030E9Au;
+            } else {
+                write_brow_hash_to_slots(g_brow_slot_b, kFemaleBrows[idx].hash_be);
+                kit = 0x20EAFFA6u;
+            }
+        } else if (has_a) {
+            write_brow_hash_to_slots(g_brow_slot_a, kFemaleBrows[idx].hash_be);
+            kit = 0xED030E9Au;
+        } else if (has_b) {
+            write_brow_hash_to_slots(g_brow_slot_b, kFemaleBrows[idx].hash_be);
+            kit = 0x20EAFFA6u;
+        } else {
+            kit = (idx == 7) ? 0x20EAFFA6u : 0xED030E9Au;
+        }
+    }
+
+    uint64_t res[4]{};
+    if (!call_native(kRvaRequestOutfitColl, {}, res) || !static_cast<uint32_t>(res[0]))
+        return false;
+    const uint32_t coll = static_cast<uint32_t>(res[0]);
+
+    call_native(kRvaCopyPedOutfitToColl, {ped_lo, ped_hi, coll}, res);
+    call_orig_insert_outfit(coll, (static_cast<uint64_t>(kKitRefTag) << 32) | kit);
+
+    alignas(32) const unsigned char zero_del1[32]{};
+    alignas(32) const unsigned char zero_del2[32]{};
+    if (!g_collection_load(coll, 6, zero_del1, zero_del2)) {
+        logf("[BrowStyle] collection_load failed for #%d (0x%08X)", idx, kit);
+        call_native(kRvaReleaseOutfitColl, {coll}, res);
+        return false;
+    }
+    if (!call_native(kRvaGetAppearanceOfColl, {coll}, res)) {
+        call_native(kRvaReleaseOutfitColl, {coll}, res);
+        return false;
+    }
+
+    g_brow_loader.loading = true;
+    g_brow_loader.style_idx = idx;
+    g_brow_loader.coll = coll;
+    g_brow_loader.kit = kit;
+    g_brow_loader.req_lo = res[0];
+    g_brow_loader.req_hi = res[1] & 0xFFFFFFFFull;
+    return true;
+}
+
+// Pure event-driven, zero-timer eyebrow state machine (runs on script thread):
+// - ZERO millisecond timers, ZERO debounce, ZERO mid-flight cancellations!
+// - Once cached in BrowCache[0..11], switching is 100% synchronous (0 ms).
+// - Idle cost when cached & unchanged = 3 atomic reads (< 0.0001 ms).
+bool poll_lucia_brow_style()
+{
+    bool did_dress = false;
+    const int want = std::clamp(g_want_brow_style.load(std::memory_order_relaxed), 0, kNumFemaleBrows - 1);
+
+    // 1. If a single background cache load is in flight, NEVER cancel it — let it complete cleanly!
+    if (g_brow_loader.loading) {
+        uint64_t res[4]{};
+        if (call_native(kRvaHasOutfitReqLoaded, {g_brow_loader.req_lo, g_brow_loader.req_hi}, res) &&
+            (res[0] & 0xFF) != 0) {
+            const int idx = g_brow_loader.style_idx;
+            if (idx >= 0 && idx < kNumFemaleBrows) {
+                if (g_brow_cache[idx].ready && g_brow_cache[idx].coll)
+                    call_native(kRvaReleaseOutfitColl, {g_brow_cache[idx].coll}, res);
+                g_brow_cache[idx].ready = true;
+                g_brow_cache[idx].coll = g_brow_loader.coll;
+                g_brow_cache[idx].req_lo = g_brow_loader.req_lo;
+                g_brow_cache[idx].req_hi = g_brow_loader.req_hi;
+                update_brow_cache_count();
+                if (g_brow_cache_ready_cnt.load(std::memory_order_relaxed) == kNumFemaleBrows) {
+                    pin_active_brow_hash_in_ram(g_applied_brow_style);
+                    logf("[BrowStyle] All 12 female eyebrows pre-cached in RAM (0ms instant switch ready!)");
+                }
+            }
+            g_brow_loader = BrowLoader{};
+
+            // If user wants this style right now, apply synchronously immediately!
+            if (idx == want && g_applied_brow_style != want) {
+                did_dress = apply_cached_brow_sync(want);
+                if (!g_brow_preload_active.load(std::memory_order_acquire)) {
+                    // Startup auto-apply (panel closed): pin hash in RAM and release the temporary collection immediately
+                    release_all_brow_cache_now();
+                }
+            }
+        }
+        return did_dress;
+    }
+
+    // 2. If user switched slider to an already-cached style -> 0ms PURE SYNCHRONOUS APPLY!
+    if (want != g_applied_brow_style && g_brow_cache[want].ready) {
+        did_dress = apply_cached_brow_sync(want);
+    }
+
+    // 3. Explicit [Save] commit -> pin active brow hash in RAM + persist to PERSCHAR ONCE (zero timer!)
+    if (g_brow_commit_pending.load(std::memory_order_acquire) && want == g_applied_brow_style) {
+        g_brow_commit_pending.store(false, std::memory_order_release);
+        pin_active_brow_hash_in_ram(g_applied_brow_style);
+        sync_perschar_from_player_ped("brow_save");
+        if (g_on_brow_swapped) g_on_brow_swapped();
+    }
+
+    // 4. Panel closed -> once desired style is applied (e.g. reverted or kept), release all cached collections!
+    if (g_brow_release_pending.load(std::memory_order_acquire)) {
+        if (want == g_applied_brow_style) {
+            g_brow_release_pending.store(false, std::memory_order_release);
+            release_all_brow_cache_now();
+            return true; // let skin rebuild run on the next frame, never on the release frame
+        }
+        // Still need to apply `want` (e.g. unsaved revert to a style that wasn't cached yet): fall through to load it!
+    }
+
+    // 5. Load next needed eyebrow into cache (ONLY if user needs `want` OR Tab 5 preload is active):
+    const bool need_want = (want != g_applied_brow_style && !g_brow_cache[want].ready);
+    const bool do_preload = g_brow_preload_active.load(std::memory_order_acquire);
+    if (!need_want && !do_preload)
+        return did_dress;
+
+    if (!g_collection_load || current_player_char_hash() != kCharLucia)
+        return did_dress;
+
+    int next_idx = -1;
+    if (need_want) {
+        next_idx = want;
+    } else if (do_preload) {
+        for (int i = 0; i < kNumFemaleBrows; ++i) {
+            if (!g_brow_cache[i].ready) {
+                next_idx = i;
+                break;
+            }
+        }
+    }
+    if (next_idx < 0)
+        return did_dress; // All 12 already cached -> 0 work!
+
+    uint64_t pres[4]{};
+    if (!call_native(kRvaPlayerPedId, {}, pres) || (!pres[0] && !pres[1]))
+        return did_dress;
+    if (!ped_model_of_handle(pres[0], pres[1]))
+        return did_dress;
+
+    start_brow_cache_load(next_idx, pres[0], pres[1]);
+    return did_dress;
 }
 
 } // namespace
 
 namespace mirror_unlock {
 
-void on_script_frame()
+void prepare_lucia_brow_cache()
+{
+    g_brow_release_pending.store(false, std::memory_order_release);
+    g_brow_preload_active.store(true, std::memory_order_release);
+}
+
+void request_lucia_brow_style(int style_idx)
+{
+    style_idx = std::clamp(style_idx, 0, kNumFemaleBrows - 1);
+    g_want_brow_style.store(style_idx, std::memory_order_relaxed);
+}
+
+void commit_lucia_brow_style()
+{
+    g_brow_commit_pending.store(true, std::memory_order_release);
+}
+
+void release_lucia_brow_cache()
+{
+    g_brow_preload_active.store(false, std::memory_order_release);
+    g_brow_release_pending.store(true, std::memory_order_release);
+}
+
+int lucia_brow_cache_ready_count()
+{
+    return g_brow_cache_ready_cnt.load(std::memory_order_relaxed);
+}
+
+void set_on_brow_swapped_cb(void (*cb)())
+{
+    g_on_brow_swapped = cb;
+}
+
+bool on_script_frame()
 {
     if (g_dress.active) {
         poll_apply_style();
@@ -1411,7 +1898,9 @@ void on_script_frame()
     if (!g_pending_equips.empty()) {
         poll_pending_equips();
     }
+    const bool did_brow_dress = poll_lucia_brow_style();
     poll_mirror_script_frame();
+    return did_brow_dress;
 }
 
 void init(uintptr_t base, LogFn log_fn, PanelOpenFn is_panel_open)
@@ -1470,6 +1959,8 @@ void init(uintptr_t base, LogFn log_fn, PanelOpenFn is_panel_open)
                    reinterpret_cast<void*>(&detour_apply_coll), reinterpret_cast<void**>(&g_orig_apply_coll));
     ok += hook_one(base, kRvaAddInvItemToPed, "ADD_INVENTORY_ITEM_TO_PED",
                    reinterpret_cast<void*>(&detour_add_to_ped), reinterpret_cast<void**>(&g_orig_add_to_ped));
+    ok += hook_one(base, kRvaApplyInvItemToPed, "APPLY_INVENTORY_ITEM_TO_PED",
+                   reinterpret_cast<void*>(&detour_apply_inv_to_ped), reinterpret_cast<void**>(&g_orig_apply_inv_to_ped));
 
     uint8_t check_bytes[sizeof(kUnlockCheckCode)]{};
     if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(base + kRvaUnlockCheck), check_bytes,

@@ -1,21 +1,29 @@
-## 🆕 v1.2.6 更新说明 / Release Notes
+## 🆕 v1.3.0 更新说明 / Release Notes
 
 ### 简体中文
-- **修复嘴唇调薄干瘪起皱**：嘴唇厚薄（整体/上唇/下唇）改为围绕嘴缝中心的等比例缩放，彻底消除调到最低时顶点交叉折叠与干瘪起皱问题。
-- **修复抬高鼻头出现鼻孔暗影**：扩大鼻头高度/鼻尖长度/鼻头缩小/鼻翼宽度的前后深度覆盖范围，抬高鼻头时整个鼻孔内腔同步上移，不再拉扯出内部暗影。
-- **修复缩小宽度导致两侧凹陷（“嗦嘴”）与不协调**：为**嘴巴宽度、鼻翼宽度、鼻头大小、颧骨宽窄、全脸瘦脸、下颌宽度、下巴宽度**加入沿人脸弧面的曲面滑移补偿与更柔和的过渡衰减，收窄时脸颊与颌面顺滑连贯，不再凹陷或出现断层。
-- **新增 3 轮接缝感知拉普拉斯平滑**：对滑条位移场做 3 轮空间拉普拉斯平滑（自动避开嘴缝与眼睑缝），多滑条叠加过渡更自然协调；仅在拖动滑条时运行（耗时 `< 0.15 ms`），正常游玩零性能开销。
-- **支持自定义 3D 脸模融合 (`*.face`) + 附带可选「劳拉完整脸模与 2K 烘焙表皮包」**：
-  - 将 `.face` 脸模文件放入 `mods` 目录后，可在「脸颊颧骨」顶部滑条实时按比例融合（`0% ~ 120%`），完整保留原版微表情与口型动画。
-  - 可选下载附件 **`LaraCroft-FacePack-v1.2.6.zip`**（含 `lara_croft.face` + 2K 烘焙表皮 `vicerpf` 包与安装说明；衍生自 Sketchfab 作者 MDUtsho 的 CC Attribution 作品）。
+- **全免 `vicerpf` 单文件脸模 + 2K 表皮热切换（`LFSM` v2）**：
+  - 脸模下拉框支持扫描 `mods\` 目录内全部 `*.face` 文件，支持键鼠点击与手柄 `A`/`↑↓` 下拉秒切，**一个 `.face` 文件同时打包 3D 脸型与 2K 烘焙表皮（颜色 + 法线）**，游戏内直接通过 D3D12 贴图上传实时热切换（含 `vanilla_lucia.skin` 一键秒切回露西亚原皮）。
+  - 压缩包内置 **`ellie_tlou2.face`（美末 2 艾莉）** 与 **`lara_croft.face`（古墓丽影 劳拉）**，解压即用，完全无需 `vicerpf` 打补丁。
+- **新增 360° 实时自定义眼瞳 + 眼瞳明暗调节（`lucia_eyes.bin`）**：
+  - 内置纯净原版眼白（无发黑/血丝杂纹）+ **美末 2 艾莉同款 2K 眼瞳** + **冰晶蓝 / 冷雾灰** + **360° 全色相实时合成（内置硬件规格 BC7 Mode 6 编码器，耗时 `< 0.8 ms`）** + 独立眼瞳明暗滑条。
+- **新增全 12 款女性 3D 眉毛零延迟实时切换**：
+  - 支持游戏内全部 12 款女性 3D 眉毛（含多种平眉、圆眉、挑眉）在面板内预缓存后 **0 ms 纯同步实时切换**（主角与镜子双同步），关闭面板自动释放多余缓存，保存时自动持久化并在重新照镜子/换装时保持一致。
+- **新增「嘴角缝隙」独立精调滑条**：
+  - 位于「嘴唇嘴型」分页，精准作用于嘴角两侧暗缝区域（负值淡化收短、正值自然拉宽），完全不影响嘴唇中部形态，也不会拉扯两颊产生凹陷。
+- **D3D12 显存贴图安全生命周期接管**：
+  - 彻底修复游戏流式卸载/重新载入露西亚贴图后，不保存关闭面板或切皮/换瞳可能触发 D3D12 崩溃的问题；贴图被游戏换新时自动安全释放并重新捕获套用。
 
 ---
 
 ### English
-- **Fixed lip thinning crumpling/wrinkling**: Replaced fixed-mm lip pull with proportional Z-scaling around the mouth seam so thinning lips to minimum values stays smooth and never self-folds.
-- **Fixed nostril inner-wall shadow when lifting nose tip**: Extended depth falloff across the full nostril cavity so lifting or sculpting the nose tip carries the nostril interior cleanly with it.
-- **Fixed cheek hollowing & uncoordinated narrowing**: Added curved-surface glide compensation and softer falloffs to Mouth Width, Nostril Width, Nose Tip Size, Cheekbone Width, Face Slim, Jaw Width, and Chin Width.
-- **Added 3-pass seam-aware Laplacian delta smoothing**: Smooths stacked slider displacements across all 8,983 vertices (preserving crisp lip/eyelid seams) in `< 0.15 ms` on slider drag only — zero gameplay overhead.
-- **Added custom 3D face morph (`*.face`) support + Optional Complete Lara Croft Face Pack**:
-  - Drop any compatible `.face` file into `mods/` and blend it smoothly (`0% ~ 120%`) while preserving all vanilla micro-expressions.
-  - Optional attachment **`LaraCroft-FacePack-v1.2.6.zip`** includes `lara_croft.face` + 2K-baked Lara skin `vicerpf` pack (derived from *"Lara croft"* by MDUtsho, CC Attribution).
+- **Zero-`vicerpf` Single-File Face + 2K Skin Hot-Swapping (`LFSM` v2)**:
+  - Added a real clickable & gamepad-navigable dropdown in Tab 1 (**Cheeks**) that scans all `*.face` files in `mods/`. Each v2 `.face` file bundles both the 3D head morph and 2K-baked skin (albedo + normal) and hot-swaps live on the GPU via D3D12 texture upload—with `vanilla_lucia.skin` for instant vanilla restore.
+  - Bundled **`ellie_tlou2.face` (TLOU2 Ellie)** and **`lara_croft.face` (Tomb Raider Lara Croft)** right inside the release ZIP—just extract to `mods/` and play, zero `vicerpf` patching required.
+- **Live 360° Custom Eye Iris & Brightness (`lucia_eyes.bin`)**:
+  - Preserves 100% bit-exact clean vanilla sclera (zero dark eye-white artifacts) with **TLOU2 Ellie's 2K eye**, **Ice Blue**, **Silver Grey**, **full 360° live custom iris hue** (built-in C++ BC7 Mode 6 encoder, `< 0.8 ms`), and an independent Eye Brightness slider.
+- **All 12 Female 3D Eyebrows — Zero-Delay Pre-Cached Live Switching**:
+  - Pre-caches all 12 female 3D eyebrow styles in GTA VI on Tab 6 for **0 ms synchronous switching** on both gameplay Lucia and the Mirror clone, automatically releases unused cached collections on panel close, and pins your saved eyebrow across Mirror re-entry and outfit swaps.
+- **Targeted Mouth-Corner Slit Slider**:
+  - Added to Tab 3 (**Lips**): adjusts the recessed mouth-corner slit cleanly (`-50%` softens/shortens, `+50%` extends along the facial arc) with zero central-lip distortion and zero cheek pinching.
+- **Safe D3D12 Texture Lifetime Management**:
+  - Fixed GPU use-after-free crashes when GTA VI streams out and reloads Lucia's face/eye textures during gameplay or unsaved panel reverts; automatically drops streamed-out resources and re-captures fresh ones cleanly.

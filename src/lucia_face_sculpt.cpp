@@ -14,6 +14,7 @@
 #include <xinput.h>
 
 #include "mirror_unlock.hpp"
+#include "d3d12_tex_swap.h"
 
 #include <MinHook.h>
 
@@ -92,14 +93,15 @@ enum TabId {
 };
 
 constexpr const wchar_t* kTabNamesZh[TAB_COUNT] = {
-    L"脸颊颧骨", L"鼻子精修", L"嘴唇嘴型", L"下颌下巴", L"眉眼额头", L"肤色眉色"
+    L"脸颊颧骨", L"鼻子精修", L"嘴唇嘴型", L"下颌下巴", L"眉眼额头", L"肤色眉眼"
 };
 constexpr const wchar_t* kTabNamesEn[TAB_COUNT] = {
-    L"Cheeks", L"Nose", L"Lips", L"Jaw", L"Brow", L"Skin/Color"
+    L"Cheeks", L"Nose", L"Lips", L"Jaw", L"Brow", L"Skin/Eyes"
 };
 
 enum SliderId {
-    SL_CUSTOM_MORPH = 0,
+    SL_CUSTOM_FACE_SEL = 0,
+    SL_CUSTOM_MORPH,
     SL_CHEEK_S,
     SL_NASO_FILL,
     SL_APPLE_CHEEK,
@@ -118,6 +120,7 @@ enum SliderId {
     SL_LIP_UP,
     SL_LIP_LO,
     SL_MOUTH_W,
+    SL_MOUTH_SLIT,
     SL_MOUTH_SMILE,
 
     SL_FACE_SLIM,
@@ -134,11 +137,14 @@ enum SliderId {
     SL_EYE_TILT,
     SL_TEMPLE_F,
 
-    // Tab 5: Whole-body Seamless Gradient Skin Tone + Real-Time 3D Eyebrow Color
+    // Tab 5: Whole-body Seamless Gradient Skin Tone + 3D Eyebrow Style/Color + 360-deg Live Eye Iris
     SL_SKIN_TONE,
     SL_SKIN_WARMTH,
+    SL_BROW_STYLE,
     SL_BROW_HUE,
     SL_BROW_LIGHT,
+    SL_EYE_HUE,
+    SL_EYE_LIGHT,
 
     SL_COUNT
 };
@@ -156,8 +162,9 @@ struct SliderDef {
 };
 
 constexpr SliderDef kSliders[SL_COUNT] = {
-    {TAB_CHEEK, "custom_morph",L"自定义脸模融合 (*.face)", L"Custom Face Morph",       0.00f,  1.20f, UNIT_PCT},
-    {TAB_CHEEK, "cheek_s",     L"脸颊丰满度 (抗瘦凹陷)",   L"Cheek Fullness",         -0.30f,  0.45f, UNIT_PCT},
+    {TAB_CHEEK, "custom_face_sel", L"自定义脸模选择 (*.face)", L"Custom Face Model",    0.00f, 32.00f, UNIT_IDX},
+    {TAB_CHEEK, "custom_morph",    L"脸模融合强度",            L"Face Morph Strength",  0.00f,  1.20f, UNIT_PCT},
+    {TAB_CHEEK, "cheek_s",         L"脸颊丰满度 (抗瘦凹陷)",   L"Cheek Fullness",      -0.30f,  0.45f, UNIT_PCT},
     {TAB_CHEEK, "naso_fill",   L"鼻唇沟 / 嘴角两侧饱满",   L"Nasolabial Fill",        -0.20f,  0.40f, UNIT_PCT},
     {TAB_CHEEK, "apple_cheek", L"苹果肌饱满度",            L"Apple Cheeks",           -0.25f,  0.40f, UNIT_PCT},
     {TAB_CHEEK, "cheek_o",     L"颧骨外扩 / 内收",         L"Cheekbones Out / In",    -0.010f, 0.010f, UNIT_MM},
@@ -174,8 +181,9 @@ constexpr SliderDef kSliders[SL_COUNT] = {
     {TAB_LIPS,  "lip_f",       L"嘴唇整体厚薄",            L"Lip Fullness",           -0.35f,  0.30f, UNIT_PCT},
     {TAB_LIPS,  "lip_up",      L"上唇厚薄",                L"Upper Lip Fullness",     -0.35f,  0.30f, UNIT_PCT},
     {TAB_LIPS,  "lip_lo",      L"下唇厚薄",                L"Lower Lip Fullness",     -0.35f,  0.30f, UNIT_PCT},
-    {TAB_LIPS,  "mouth_w",     L"嘴巴宽度",                L"Mouth Width",            -0.25f,  0.25f, UNIT_PCT},
-    {TAB_LIPS,  "mouth_smile", L"嘴角微笑上扬",            L"Mouth Corner Smile",     -0.005f, 0.007f, UNIT_MM},
+    {TAB_LIPS,  "mouth_w",     L"嘴巴宽度",                    L"Mouth Width",             -0.25f,  0.25f, UNIT_PCT},
+    {TAB_LIPS,  "mouth_slit",  L"嘴角缝隙 (负收短淡化/正拉宽)", L"Mouth Corner Slit",       -0.50f,  0.50f, UNIT_PCT},
+    {TAB_LIPS,  "mouth_smile", L"嘴角微笑上扬",                L"Mouth Corner Smile",      -0.005f, 0.007f, UNIT_MM},
 
     {TAB_JAW,   "face_slim",   L"整体脸型宽窄 (瓜子脸)",   L"Face Slim / Wide",       -0.12f,  0.12f, UNIT_PCT},
     {TAB_JAW,   "jaw_w",       L"下颌宽度 (收方腮)",       L"Jaw Width",              -0.012f, 0.012f, UNIT_MM},
@@ -191,10 +199,13 @@ constexpr SliderDef kSliders[SL_COUNT] = {
     {TAB_BROW,  "eye_tilt",    L"眼尾 / 眉尾上扬",         L"Outer Eye Tilt",         -0.004f, 0.005f, UNIT_MM},
     {TAB_BROW,  "temple_f",    L"太阳穴饱满度",            L"Temple Fullness",        -0.006f, 0.008f, UNIT_MM},
 
-    {TAB_SKIN,  "skin_tone",   L"全身肤色深浅 (负值变白)", L"Body+Face Skin Tone",    -1.00f,  1.00f, UNIT_PCT},
-    {TAB_SKIN,  "skin_warmth", L"全身肤色冷暖 (负冷正暖)", L"Skin Warmth / Cool",     -1.00f,  1.00f, UNIT_PCT},
-    {TAB_SKIN,  "brow_hue",    L"眉毛颜色 (0=原版, 1~360)",L"Brow Color (0=Off)",      0.0f,  360.0f, UNIT_DEG},
-    {TAB_SKIN,  "brow_light",  L"眉毛明暗 (负深黑正浅柔)", L"Brow Brightness",        -0.50f,  0.50f, UNIT_PCT},
+    {TAB_SKIN,  "skin_tone",   L"全身肤色深浅 (负值变白)",     L"Body+Face Skin Tone",     -1.00f,  1.00f, UNIT_PCT},
+    {TAB_SKIN,  "skin_warmth", L"全身肤色冷暖 (负冷正暖)",     L"Skin Warmth / Cool",      -1.00f,  1.00f, UNIT_PCT},
+    {TAB_SKIN,  "brow_style",  L"眉毛款式 (全12款实时切换)",   L"Eyebrow Style (All 12)",   0.0f,   11.0f, UNIT_IDX},
+    {TAB_SKIN,  "brow_hue",    L"眉毛颜色 (0=原版, 1~360)",    L"Brow Color (0=Off)",       0.0f,  360.0f, UNIT_DEG},
+    {TAB_SKIN,  "brow_light",  L"眉毛明暗 (负深黑正浅柔)",     L"Brow Brightness",         -0.50f,  0.50f, UNIT_PCT},
+    {TAB_SKIN,  "eye_hue",     L"眼瞳颜色 (原版/艾莉/360°)",   L"Eye Iris (Ellie/360°)",    0.0f,  360.0f, UNIT_DEG},
+    {TAB_SKIN,  "eye_light",   L"眼瞳明暗 (负深邃正通透)",     L"Eye Brightness",          -0.50f,  0.50f, UNIT_PCT},
 };
 
 // ---- Logging & Paths ---------------------------------------------------------------------------
@@ -520,8 +531,13 @@ bool sk_is_our_hash(uint32_t h)
 void detour_sk_sort(SkList* g, SkList* gp, SkList* p, SkList* o, uint64_t tex, uint64_t model, uintptr_t* out)
 {
     if (!t_sk_rebuilding && model == kLuciaModelHash && out) {
+        const uintptr_t new_app = reinterpret_cast<uintptr_t>(out) - 0x220;
+        const uintptr_t prev_app = g_lucia_last_app.exchange(new_app, std::memory_order_release);
         g_lucia_last_tex.store(tex, std::memory_order_relaxed);
-        g_lucia_last_app.store(reinterpret_cast<uintptr_t>(out) - 0x220, std::memory_order_release);
+        if (new_app != prev_app) {
+            // New Lucia ped / Mirror preview clone / cutscene clone spawned -> capture its 3D head mesh once!
+            g_ped_reloaded.store(true, std::memory_order_relaxed);
+        }
     }
     if (model == kLuciaModelHash && p && o && p->data && o->data) {
         const int tone = g_want_skin_tone.load(std::memory_order_relaxed);
@@ -971,10 +987,11 @@ uintptr_t g_last_synced_player_app = 0;
 void detour_frame_count(NativeCallContext* c)
 {
     g_orig_frame_cnt(c);
-    mirror_unlock::on_script_frame();
+    const bool did_brow_dress = mirror_unlock::on_script_frame();
     const uint64_t now = GetTickCount64();
     // 1. Live slider drag / Restore / Reset updates
-    if (g_skin_dirty.load(std::memory_order_relaxed) && (now - g_last_skin_apply_ms) >= 65ull) {
+    //    Never collide skin_rebuild with APPLY_INVENTORY_ITEM_TO_PED on the exact same frame!
+    if (!did_brow_dress && g_skin_dirty.load(std::memory_order_relaxed) && (now - g_last_skin_apply_ms) >= 65ull) {
         const bool force_ref = g_skin_force_refresh.exchange(false, std::memory_order_relaxed);
         g_skin_dirty.store(false, std::memory_order_relaxed);
         g_last_skin_apply_ms = now;
@@ -1606,7 +1623,7 @@ struct HeadMesh {
     std::vector<uint64_t> orig;
     std::vector<uint64_t> cur;
     std::vector<double> P;
-    std::vector<float> morph_delta; // 3 * n floats bound from *.face custom morph
+    std::vector<std::vector<float>> morph_deltas; // per-face 3 * n floats bound from g_custom_morphs
     std::vector<uint32_t> nb;       // 6 * n seam-safe spatial neighbor indices for delta smoothing
     std::vector<uint8_t> nb_cnt;    // n neighbor counts (0..6)
     Landmarks lm;
@@ -1614,144 +1631,234 @@ struct HeadMesh {
 };
 
 struct CustomFaceMorph {
-    bool loaded = false;
-    std::wstring name;
+    std::wstring name;  // display stem without .face extension
+    std::wstring fname; // full filename
     uint32_t count = 0;
     std::vector<float> orig;  // 3 * count
     std::vector<float> delta; // 3 * count
     std::vector<uint32_t> z_order;
+    std::vector<uint8_t> albedo_bc1; // optional LFSM v2 embedded 1024x1024 BC1 (699048 B)
+    std::vector<uint8_t> normal_bc5; // optional LFSM v2 embedded 1024x1024 BC5 (1398096 B)
 };
 
-CustomFaceMorph g_custom_morph;
+std::vector<CustomFaceMorph> g_custom_morphs;
 
-void load_custom_face_morph()
+bool load_one_face_file(const wchar_t* path, const wchar_t* fname, CustomFaceMorph& out)
 {
-    g_custom_morph = CustomFaceMorph{};
+    FILE* f = _wfopen(path, L"rb");
+    if (!f) return false;
+    struct { char magic[4]; uint32_t ver, count, flags; } hdr{};
+    if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 || std::memcmp(hdr.magic, "LFSM", 4) != 0 ||
+        (hdr.ver != 1 && hdr.ver != 2) || hdr.count < 1000 || hdr.count > 200000) {
+        std::fclose(f);
+        return false;
+    }
+    std::vector<float> raw(size_t(hdr.count) * 6);
+    if (std::fread(raw.data(), sizeof(float), raw.size(), f) != raw.size()) {
+        std::fclose(f);
+        return false;
+    }
+
+    out = CustomFaceMorph{};
+    if (hdr.ver == 2) {
+        if (hdr.flags & 1u) {
+            uint32_t len = 0;
+            if (std::fread(&len, 4, 1, f) == 1 && len == 699048u) {
+                out.albedo_bc1.resize(len);
+                if (std::fread(out.albedo_bc1.data(), 1, len, f) != len) out.albedo_bc1.clear();
+            }
+        }
+        if (hdr.flags & 2u) {
+            uint32_t len = 0;
+            if (std::fread(&len, 4, 1, f) == 1 && len == 1398096u) {
+                out.normal_bc5.resize(len);
+                if (std::fread(out.normal_bc5.data(), 1, len, f) != len) out.normal_bc5.clear();
+            }
+        }
+    }
+    std::fclose(f);
+
+    out.fname = fname;
+    out.name = fname;
+    if (out.name.size() > 5 && _wcsicmp(out.name.c_str() + out.name.size() - 5, L".face") == 0)
+        out.name.resize(out.name.size() - 5);
+    out.count = hdr.count;
+    out.orig.resize(size_t(hdr.count) * 3);
+    out.delta.resize(size_t(hdr.count) * 3);
+    out.z_order.resize(hdr.count);
+    for (uint32_t i = 0; i < hdr.count; ++i) {
+        out.orig[3 * i + 0]  = raw[6 * i + 0];
+        out.orig[3 * i + 1]  = raw[6 * i + 1];
+        out.orig[3 * i + 2]  = raw[6 * i + 2];
+        out.delta[3 * i + 0] = raw[6 * i + 3];
+        out.delta[3 * i + 1] = raw[6 * i + 4];
+        out.delta[3 * i + 2] = raw[6 * i + 5];
+        out.z_order[i] = i;
+    }
+    std::sort(out.z_order.begin(), out.z_order.end(), [&](uint32_t a, uint32_t b) {
+        return out.orig[3 * a + 2] < out.orig[3 * b + 2];
+    });
+    return true;
+}
+
+void sync_custom_face_skin_for_sel(int idx)
+{
+    if (idx >= 1 && idx <= static_cast<int>(g_custom_morphs.size())) {
+        const auto& cm = g_custom_morphs[idx - 1];
+        if (!cm.albedo_bc1.empty() || !cm.normal_bc5.empty()) {
+            d3d12_tex_swap::request_swap(
+                cm.albedo_bc1.empty() ? nullptr : cm.albedo_bc1.data(), cm.albedo_bc1.size(),
+                cm.normal_bc5.empty() ? nullptr : cm.normal_bc5.data(), cm.normal_bc5.size());
+            return;
+        }
+    }
+    d3d12_tex_swap::request_swap(nullptr, 0, nullptr, 0);
+}
+
+void load_all_custom_face_morphs()
+{
+    g_custom_morphs.clear();
     wchar_t dir[MAX_PATH]{};
     wcscpy(dir, g_ini_path);
     if (wchar_t* slash = wcsrchr(dir, L'\\')) slash[1] = L'\0';
     else return;
 
-    wchar_t path[MAX_PATH]{};
-    swprintf(path, MAX_PATH, L"%lsLuciaCustomFace.face", dir);
-    std::wstring fname = L"LuciaCustomFace.face";
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+    auto scan_dir = [&](const wchar_t* folder) {
         wchar_t pat[MAX_PATH]{};
-        swprintf(pat, MAX_PATH, L"%ls*.face", dir);
+        swprintf(pat, MAX_PATH, L"%ls*.face", folder);
         WIN32_FIND_DATAW fd{};
         HANDLE hf = FindFirstFileW(pat, &fd);
         if (hf == INVALID_HANDLE_VALUE) return;
-        swprintf(path, MAX_PATH, L"%ls%ls", dir, fd.cFileName);
-        fname = fd.cFileName;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::wstring stem = fd.cFileName;
+            if (stem.size() > 5 && _wcsicmp(stem.c_str() + stem.size() - 5, L".face") == 0)
+                stem.resize(stem.size() - 5);
+            bool dup = false;
+            for (const auto& ex : g_custom_morphs)
+                if (_wcsicmp(ex.name.c_str(), stem.c_str()) == 0) { dup = true; break; }
+            if (dup) continue;
+            wchar_t full[MAX_PATH]{};
+            swprintf(full, MAX_PATH, L"%ls%ls", folder, fd.cFileName);
+            CustomFaceMorph m{};
+            if (load_one_face_file(full, fd.cFileName, m)) {
+                char nm_utf8[128]{};
+                WideCharToMultiByte(CP_UTF8, 0, m.name.c_str(), -1, nm_utf8, sizeof(nm_utf8), nullptr, nullptr);
+                logf("Preloaded custom face #%zu: '%s' (%u verts, skin alb=%zu nrm=%zu)",
+                     g_custom_morphs.size() + 1, nm_utf8, m.count, m.albedo_bc1.size(), m.normal_bc5.size());
+                g_custom_morphs.push_back(std::move(m));
+            }
+        } while (FindNextFileW(hf, &fd) && g_custom_morphs.size() < 32);
         FindClose(hf);
-    }
+    };
 
-    FILE* f = _wfopen(path, L"rb");
-    if (!f) return;
-    struct { char magic[4]; uint32_t ver, count, rsv; } hdr{};
-    if (std::fread(&hdr, sizeof(hdr), 1, f) != 1 || std::memcmp(hdr.magic, "LFSM", 4) != 0 ||
-        hdr.ver != 1 || hdr.count < 1000 || hdr.count > 200000) {
-        std::fclose(f);
-        return;
-    }
-    std::vector<float> raw(size_t(hdr.count) * 6);
-    if (std::fread(raw.data(), sizeof(float), raw.size(), f) != raw.size()) {
-        std::fclose(f);
-        return;
-    }
-    std::fclose(f);
+    wchar_t faces_dir[MAX_PATH]{};
+    swprintf(faces_dir, MAX_PATH, L"%lsfaces\\", dir);
+    scan_dir(faces_dir);
+    scan_dir(dir);
 
-    g_custom_morph.loaded = true;
-    g_custom_morph.name = fname;
-    g_custom_morph.count = hdr.count;
-    g_custom_morph.orig.resize(size_t(hdr.count) * 3);
-    g_custom_morph.delta.resize(size_t(hdr.count) * 3);
-    g_custom_morph.z_order.resize(hdr.count);
-    for (uint32_t i = 0; i < hdr.count; ++i) {
-        g_custom_morph.orig[3 * i + 0]  = raw[6 * i + 0];
-        g_custom_morph.orig[3 * i + 1]  = raw[6 * i + 1];
-        g_custom_morph.orig[3 * i + 2]  = raw[6 * i + 2];
-        g_custom_morph.delta[3 * i + 0] = raw[6 * i + 3];
-        g_custom_morph.delta[3 * i + 1] = raw[6 * i + 4];
-        g_custom_morph.delta[3 * i + 2] = raw[6 * i + 5];
-        g_custom_morph.z_order[i] = i;
-    }
-    std::sort(g_custom_morph.z_order.begin(), g_custom_morph.z_order.end(), [](uint32_t a, uint32_t b) {
-        return g_custom_morph.orig[3 * a + 2] < g_custom_morph.orig[3 * b + 2];
+    std::sort(g_custom_morphs.begin(), g_custom_morphs.end(), [](const CustomFaceMorph& a, const CustomFaceMorph& b) {
+        return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
     });
-    char nm_utf8[128]{};
-    WideCharToMultiByte(CP_UTF8, 0, fname.c_str(), -1, nm_utf8, sizeof(nm_utf8), nullptr, nullptr);
-    logf("Loaded custom face morph '%s' (%u verts)", nm_utf8, hdr.count);
+    // Optional vanilla Lucia fallback skin (so switching to Vanilla restores true Lucia even if vicerpf is active)
+    wchar_t van_path[MAX_PATH]{};
+    swprintf(van_path, MAX_PATH, L"%lsvanilla_lucia.skin", dir);
+    if (FILE* vf = _wfopen(van_path, L"rb")) {
+        struct { char magic[4]; uint32_t alb_len, nrm_len; } vh{};
+        if (std::fread(&vh, sizeof(vh), 1, vf) == 1 && std::memcmp(vh.magic, "LFSK", 4) == 0 &&
+            vh.alb_len == 699048u && vh.nrm_len == 1398096u) {
+            std::vector<uint8_t> va(vh.alb_len), vn(vh.nrm_len);
+            if (std::fread(va.data(), 1, va.size(), vf) == va.size() &&
+                std::fread(vn.data(), 1, vn.size(), vf) == vn.size()) {
+                d3d12_tex_swap::set_vanilla_fallback(va.data(), va.size(), vn.data(), vn.size());
+                logf("Loaded vanilla_lucia.skin fallback (alb=%u nrm=%u)", vh.alb_len, vh.nrm_len);
+            }
+        }
+        std::fclose(vf);
+    }
+    // Load LFE2 512x512 BC7 live eye iris pack (`lucia_eyes.bin`) if present
+    wchar_t eye_path[MAX_PATH]{};
+    swprintf(eye_path, MAX_PATH, L"%lslucia_eyes.bin", dir);
+    bool eyes_ok = d3d12_tex_swap::load_eye_pack(eye_path);
+    if (!eyes_ok) {
+        swprintf(eye_path, MAX_PATH, L"%lsfaces\\lucia_eyes.bin", dir);
+        eyes_ok = d3d12_tex_swap::load_eye_pack(eye_path);
+    }
+    if (eyes_ok) logf("Loaded lucia_eyes.bin (LFE2 clean-sclera Ellie + 360-deg live BC7 eye pack)");
+    else logf("WARN: lucia_eyes.bin (LFE2) not found (live eye iris swap disabled)");
+    logf("Total preloaded custom faces: %zu", g_custom_morphs.size());
 }
 
-void bind_custom_morph_to_head(HeadMesh& h)
+void bind_custom_morphs_to_head(HeadMesh& h)
 {
-    h.morph_delta.clear();
-    if (!g_custom_morph.loaded || h.n == 0) return;
-    h.morph_delta.assign(size_t(h.n) * 3, 0.f);
+    h.morph_deltas.clear();
+    if (g_custom_morphs.empty() || h.n == 0) return;
+    h.morph_deltas.resize(g_custom_morphs.size());
 
-    // Smooth 4-NN inverse-distance-weighted 3D matching via Z-sorted binary search (<4ms once on load).
-    // Uses a generous 25mm radius so 100% of all 8,983 vertices bind smoothly even when Lucia's live head
-    // has body-fat / fitness offsets relative to the rest-pose mesh (zero unmatched holes or lumps!).
-    const auto& zo = g_custom_morph.z_order;
-    const auto& mo = g_custom_morph.orig;
-    const auto& md = g_custom_morph.delta;
-    uint32_t matched = 0;
     constexpr float kMaxTol = 0.0250f;
     constexpr float kMaxTol2 = kMaxTol * kMaxTol;
-    constexpr float kExact2 = 0.0004f * 0.0004f; // < 0.4mm -> exact 1-NN
-    for (uint32_t i = 0; i < h.n; ++i) {
-        const float px = static_cast<float>(h.P[3 * i + 0]);
-        const float py = static_cast<float>(h.P[3 * i + 1]);
-        const float pz = static_cast<float>(h.P[3 * i + 2]);
-        auto it = std::lower_bound(zo.begin(), zo.end(), pz - kMaxTol, [&](uint32_t idx, float val) {
-            return mo[3 * idx + 2] < val;
-        });
-        float best_d2[4] = {kMaxTol2, kMaxTol2, kMaxTol2, kMaxTol2};
-        uint32_t best_j[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
-        for (; it != zo.end(); ++it) {
-            const uint32_t j = *it;
-            const float dz = mo[3 * j + 2] - pz;
-            if (dz > kMaxTol) break;
-            const float dx = mo[3 * j + 0] - px;
-            const float dy = mo[3 * j + 1] - py;
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best_d2[3]) {
-                int pos = 3;
-                while (pos > 0 && d2 < best_d2[pos - 1]) {
-                    best_d2[pos] = best_d2[pos - 1];
-                    best_j[pos] = best_j[pos - 1];
-                    --pos;
-                }
-                best_d2[pos] = d2;
-                best_j[pos] = j;
-            }
-        }
-        if (best_j[0] != 0xFFFFFFFFu) {
-            if (best_d2[0] <= kExact2) {
-                h.morph_delta[3 * i + 0] = md[3 * best_j[0] + 0];
-                h.morph_delta[3 * i + 1] = md[3 * best_j[0] + 1];
-                h.morph_delta[3 * i + 2] = md[3 * best_j[0] + 2];
-            } else {
-                double wsum = 0.0, sx = 0.0, sy = 0.0, sz = 0.0;
-                for (int k = 0; k < 4; ++k) {
-                    if (best_j[k] == 0xFFFFFFFFu) break;
-                    const double w = 1.0 / (double(best_d2[k]) + 1e-8);
-                    wsum += w;
-                    sx += w * md[3 * best_j[k] + 0];
-                    sy += w * md[3 * best_j[k] + 1];
-                    sz += w * md[3 * best_j[k] + 2];
-                }
-                if (wsum > 0.0) {
-                    h.morph_delta[3 * i + 0] = static_cast<float>(sx / wsum);
-                    h.morph_delta[3 * i + 1] = static_cast<float>(sy / wsum);
-                    h.morph_delta[3 * i + 2] = static_cast<float>(sz / wsum);
+    constexpr float kExact2 = 0.0004f * 0.0004f;
+    for (size_t fi = 0; fi < g_custom_morphs.size(); ++fi) {
+        const auto& cm = g_custom_morphs[fi];
+        auto& out = h.morph_deltas[fi];
+        out.assign(size_t(h.n) * 3, 0.f);
+        const auto& zo = cm.z_order;
+        const auto& mo = cm.orig;
+        const auto& md = cm.delta;
+        uint32_t matched = 0;
+        for (uint32_t i = 0; i < h.n; ++i) {
+            const float px = static_cast<float>(h.P[3 * i + 0]);
+            const float py = static_cast<float>(h.P[3 * i + 1]);
+            const float pz = static_cast<float>(h.P[3 * i + 2]);
+            auto it = std::lower_bound(zo.begin(), zo.end(), pz - kMaxTol, [&](uint32_t idx, float val) {
+                return mo[3 * idx + 2] < val;
+            });
+            float best_d2[4] = {kMaxTol2, kMaxTol2, kMaxTol2, kMaxTol2};
+            uint32_t best_j[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+            for (; it != zo.end(); ++it) {
+                const uint32_t j = *it;
+                const float dz = mo[3 * j + 2] - pz;
+                if (dz > kMaxTol) break;
+                const float dx = mo[3 * j + 0] - px;
+                const float dy = mo[3 * j + 1] - py;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best_d2[3]) {
+                    int pos = 3;
+                    while (pos > 0 && d2 < best_d2[pos - 1]) {
+                        best_d2[pos] = best_d2[pos - 1];
+                        best_j[pos] = best_j[pos - 1];
+                        --pos;
+                    }
+                    best_d2[pos] = d2;
+                    best_j[pos] = j;
                 }
             }
-            ++matched;
+            if (best_j[0] != 0xFFFFFFFFu) {
+                if (best_d2[0] <= kExact2) {
+                    out[3 * i + 0] = md[3 * best_j[0] + 0];
+                    out[3 * i + 1] = md[3 * best_j[0] + 1];
+                    out[3 * i + 2] = md[3 * best_j[0] + 2];
+                } else {
+                    double wsum = 0.0, sx = 0.0, sy = 0.0, sz = 0.0;
+                    for (int k = 0; k < 4; ++k) {
+                        if (best_j[k] == 0xFFFFFFFFu) break;
+                        const double w = 1.0 / (double(best_d2[k]) + 1e-8);
+                        wsum += w;
+                        sx += w * md[3 * best_j[k] + 0];
+                        sy += w * md[3 * best_j[k] + 1];
+                        sz += w * md[3 * best_j[k] + 2];
+                    }
+                    if (wsum > 0.0) {
+                        out[3 * i + 0] = static_cast<float>(sx / wsum);
+                        out[3 * i + 1] = static_cast<float>(sy / wsum);
+                        out[3 * i + 2] = static_cast<float>(sz / wsum);
+                    }
+                }
+                ++matched;
+            }
         }
+        logf("Bound custom face #%zu to head: %u/%u verts", fi + 1, matched, h.n);
     }
-    logf("Bound custom face morph by smooth 4-NN 3D match (%u/%u verts matched)", matched, h.n);
 }
 
 inline void fm_dec(uint64_t q, uint32_t& a, uint32_t& b, uint32_t& c)
@@ -2076,6 +2183,35 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
             d[1] += mv * 0.36f * ax * wz * wy * corner_glide;
         }
     }
+    if (vals[SL_MOUTH_SLIT] != 0.f) {
+        // Targeted mouth-corner slit / commissure adjuster (|X| = 17.5..32mm, |Z - mouthZ| < 6.5mm):
+        // ZERO weight on central lips (|X| < 17mm) and ZERO inward drag on outer cheeks (|X| > 33mm)!
+        const float sv = std::clamp(vals[SL_MOUTH_SLIT], -0.50f, 0.50f);
+        const float wz = 1.f - ss(0.0018f, 0.0068f, std::fabs(Z - m.mouthZ));
+        const float wy = 1.f - ss(0.044f, 0.056f, ry);
+        const float wx_slit = ss(0.0170f, 0.0215f, ax) * (1.f - ss(0.0285f, 0.0335f, ax));
+        const float w_slit  = wz * wy * wx_slit;
+        if (w_slit > 1e-4f) {
+            if (sv < 0.f) {
+                // 1) Bring recessed dark corner-slit groove vertices forward (-Y) flush toward the smooth outer cheek plane
+                //    (erases/shortens the dark corner shadow line WITHOUT pulling surrounding cheek skin sideways!)
+                const float ry_surf = 0.0205f + std::max(0.f, ax - 0.018f) * 0.68f;
+                const float recess  = std::max(0.f, ry - ry_surf);
+                d[1] += -recess * (-sv) * 1.10f * w_slit;
+                // 2) Subtle localized corner-tip tuck inward with forward arc glide (no dimple / no lip distortion)
+                const float wx_tip = ss(0.0190f, 0.0230f, ax) * (1.f - ss(0.0275f, 0.0315f, ax));
+                const float w_tip  = wz * wy * wx_tip;
+                d[0] += sx * sv * 0.0080f * w_tip;
+                d[1] += sv * 0.0028f * w_tip;
+            } else {
+                // Extend corner slit outward smoothly along the curved facial arc + slightly deepen commissure (+Y)
+                const float wx_tip = ss(0.0185f, 0.0225f, ax) * (1.f - ss(0.0285f, 0.0335f, ax));
+                const float w_tip  = wz * wy * wx_tip;
+                d[0] += sx * sv * 0.0095f * w_tip;
+                d[1] += sv * 0.0050f * w_tip;
+            }
+        }
+    }
     if (vals[SL_MOUTH_SMILE] != 0.f) {
         const float w = ss(m.mouthZ - 0.014f, m.mouthZ - 0.004f, Z) *
                         (1.f - ss(m.mouthZ + 0.006f, m.mouthZ + 0.016f, Z)) *
@@ -2185,16 +2321,21 @@ void section_for_slot(int slot, wchar_t* out, size_t cap)
 
 void sync_appearance_targets_from_vals(bool force = false)
 {
-    float st = 0, sw = 0, bh = 0, bl = 0;
+    float st = 0, sw = 0, bs = 0, bh = 0, bl = 0, eh = 0, el = 0;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         st = g_vals[SL_SKIN_TONE];
         sw = g_vals[SL_SKIN_WARMTH];
+        bs = g_vals[SL_BROW_STYLE];
         bh = g_vals[SL_BROW_HUE];
         bl = g_vals[SL_BROW_LIGHT];
+        eh = g_vals[SL_EYE_HUE];
+        el = g_vals[SL_EYE_LIGHT];
     }
     const int nst = std::clamp(static_cast<int>(std::lround(st * 100.f)), -100, 100);
     const int nsw = std::clamp(static_cast<int>(std::lround(sw * 100.f)), -100, 100);
+    const int nbs = std::clamp(static_cast<int>(std::lround(bs)), 0, 11);
+    const int neh = std::clamp(static_cast<int>(std::lround(eh)), 0, 360);
     // Always exchange BOTH atomics before checking (avoid || short-circuit skipping skin_warmth!)
     const int prev_st = g_want_skin_tone.exchange(nst, std::memory_order_relaxed);
     const int prev_sw = g_want_skin_warm.exchange(nsw, std::memory_order_relaxed);
@@ -2211,6 +2352,8 @@ void sync_appearance_targets_from_vals(bool force = false)
         if (force) g_brow_force_refresh.store(true, std::memory_order_relaxed);
         g_brow_dirty.store(true, std::memory_order_relaxed);
     }
+    mirror_unlock::request_lucia_brow_style(nbs);
+    d3d12_tex_swap::set_eye_appearance(neh, el);
 }
 
 bool load_slot_from_ini(int slot)
@@ -2237,6 +2380,20 @@ bool load_slot_from_ini(int slot)
             GetPrivateProfileStringW(use_sec, key, L"0", buf, 64, g_ini_path);
             g_vals[i] = std::clamp(static_cast<float>(_wtof(buf)), kSliders[i].lo, kSliders[i].hi);
         }
+        wchar_t fname_buf[128]{};
+        GetPrivateProfileStringW(use_sec, L"custom_face_name", L"", fname_buf, 128, g_ini_path);
+        int resolved = 0;
+        if (fname_buf[0]) {
+            for (size_t fi = 0; fi < g_custom_morphs.size(); ++fi) {
+                if (_wcsicmp(g_custom_morphs[fi].name.c_str(), fname_buf) == 0) {
+                    resolved = static_cast<int>(fi + 1);
+                    break;
+                }
+            }
+        } else if (g_vals[SL_CUSTOM_MORPH] > 0.005f && !g_custom_morphs.empty()) {
+            resolved = 1;
+        }
+        g_vals[SL_CUSTOM_FACE_SEL] = static_cast<float>(resolved);
         g_active_slot = slot;
         st = g_vals[SL_SKIN_TONE];
         sw = g_vals[SL_SKIN_WARMTH];
@@ -2245,6 +2402,7 @@ bool load_slot_from_ini(int slot)
     }
     g_dirty.store(true, std::memory_order_relaxed);
     sync_appearance_targets_from_vals(true);
+    sync_custom_face_skin_for_sel(static_cast<int>(std::lround(g_vals[SL_CUSTOM_FACE_SEL])));
     logf("Loaded slot %d (tone=%d warm=%d brow_hue=%.0f brow_light=%.2f)",
          slot, static_cast<int>(std::lround(st * 100.f)), static_cast<int>(std::lround(sw * 100.f)), bh, bl);
     return true;
@@ -2269,12 +2427,16 @@ void save_slot_to_ini(int slot)
         swprintf(buf, 64, L"%.5f", snap[i]);
         WritePrivateProfileStringW(sec, key, buf, g_ini_path);
     }
+    const int fsel = static_cast<int>(std::lround(snap[SL_CUSTOM_FACE_SEL]));
+    const wchar_t* fname = (fsel >= 1 && fsel <= static_cast<int>(g_custom_morphs.size()))
+                           ? g_custom_morphs[fsel - 1].name.c_str() : L"";
+    WritePrivateProfileStringW(sec, L"custom_face_name", fname, g_ini_path);
     logf("Saved & locked slot %d", slot);
 }
 
 void load_initial_ini()
 {
-    load_custom_face_morph();
+    load_all_custom_face_morphs();
     wchar_t lang[16]{};
     GetPrivateProfileStringW(L"General", L"Lang", L"zh", lang, 16, g_ini_path);
     g_lang_en = (_wcsicmp(lang, L"en") == 0);
@@ -2305,8 +2467,12 @@ void apply_to_head_locked(HeadMesh& h, const float vals[SL_COUNT])
     if (!any_nonzero(vals)) {
         next = h.orig;
     } else {
+        const int face_sel = static_cast<int>(std::lround(vals[SL_CUSTOM_FACE_SEL]));
         const float morph_w = vals[SL_CUSTOM_MORPH];
-        const bool has_morph = (std::fabs(morph_w) > 1e-6f && h.morph_delta.size() == size_t(h.n) * 3);
+        const bool has_morph = (face_sel >= 1 && face_sel <= static_cast<int>(h.morph_deltas.size()) &&
+                                std::fabs(morph_w) > 1e-6f &&
+                                h.morph_deltas[face_sel - 1].size() == size_t(h.n) * 3);
+        const float* active_md = has_morph ? h.morph_deltas[face_sel - 1].data() : nullptr;
         std::vector<float> sd(size_t(h.n) * 3, 0.f);
         for (uint32_t i = 0; i < h.n; ++i) {
             const float p[3] = {
@@ -2346,9 +2512,9 @@ void apply_to_head_locked(HeadMesh& h, const float vals[SL_COUNT])
         for (uint32_t i = 0; i < h.n; ++i) {
             double dx = sd[3 * i + 0], dy = sd[3 * i + 1], dz = sd[3 * i + 2];
             if (has_morph) {
-                dx += double(morph_w) * h.morph_delta[3 * i + 0];
-                dy += double(morph_w) * h.morph_delta[3 * i + 1];
-                dz += double(morph_w) * h.morph_delta[3 * i + 2];
+                dx += double(morph_w) * active_md[3 * i + 0];
+                dy += double(morph_w) * active_md[3 * i + 1];
+                dz += double(morph_w) * active_md[3 * i + 2];
             }
             next[i] = fm_encode(h, h.P[3 * i + 0] + dx, h.P[3 * i + 1] + dy, h.P[3 * i + 2] + dz);
         }
@@ -2393,40 +2559,44 @@ void scan_lucia_heads()
         a = end;
     }
 
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
-        return !head_still_valid(h);
-    }), g_heads.end());
+    bool launch_probe = false;
+    (void)launch_probe;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
+            return !head_still_valid(h);
+        }), g_heads.end());
 
-    for (uintptr_t addr : found_addrs) {
-        bool exists = false;
-        for (const auto& h : g_heads) {
-            if (h.at == addr) { exists = true; break; }
-        }
-        if (exists) continue;
-        uint8_t hdr[0x80]{};
-        if (!safe_read(addr, hdr, sizeof(hdr))) continue;
-        HeadMesh h{};
-        h.at = addr;
-        uint64_t nrm8 = 0;
-        if (!parse_head_hdr(addr, hdr, h.n, h.base, h.step, nrm8)) continue;
-        h.orig.resize(h.n);
-        if (!safe_read(addr + 0x80, h.orig.data(), size_t(h.n) * 8)) continue;
-        h.P.resize(size_t(h.n) * 3);
-        for (uint32_t i = 0; i < h.n; ++i) {
-            uint32_t va, vb, vc;
-            fm_dec(h.orig[i], va, vb, vc);
-            h.P[3 * i + 0] = double(h.base[2]) + double(h.step[2]) * vc;
-            h.P[3 * i + 1] = double(h.base[1]) + double(h.step[1]) * vb;
-            h.P[3 * i + 2] = double(h.base[0]) + double(h.step[0]) * va;
-        }
-        if (!compute_landmarks(h)) continue;
-        logf("Found Lucia LOD0 head at 0x%016llX (%u verts)", static_cast<unsigned long long>(h.at), h.n);
-        bind_custom_morph_to_head(h);
-        if (any_nonzero(g_vals))
-            apply_to_head_locked(h, g_vals);
+        for (uintptr_t addr : found_addrs) {
+            bool exists = false;
+            for (const auto& h : g_heads) {
+                if (h.at == addr) { exists = true; break; }
+            }
+            if (exists) continue;
+            uint8_t hdr[0x80]{};
+            if (!safe_read(addr, hdr, sizeof(hdr))) continue;
+            HeadMesh h{};
+            h.at = addr;
+            uint64_t nrm8 = 0;
+            if (!parse_head_hdr(addr, hdr, h.n, h.base, h.step, nrm8)) continue;
+            h.orig.resize(h.n);
+            if (!safe_read(addr + 0x80, h.orig.data(), size_t(h.n) * 8)) continue;
+            h.P.resize(size_t(h.n) * 3);
+            for (uint32_t i = 0; i < h.n; ++i) {
+                uint32_t va, vb, vc;
+                fm_dec(h.orig[i], va, vb, vc);
+                h.P[3 * i + 0] = double(h.base[2]) + double(h.step[2]) * vc;
+                h.P[3 * i + 1] = double(h.base[1]) + double(h.step[1]) * vb;
+                h.P[3 * i + 2] = double(h.base[0]) + double(h.step[0]) * va;
+            }
+            if (!compute_landmarks(h)) continue;
+            logf("Found Lucia LOD0 head at 0x%016llX (%u verts)", static_cast<unsigned long long>(h.at), h.n);
+            bind_custom_morphs_to_head(h);
+            if (any_nonzero(g_vals))
+                apply_to_head_locked(h, g_vals);
         if (h.at != 0)
             g_heads.push_back(std::move(h));
+        }
     }
     g_last_scan_ms.store(GetTickCount64(), std::memory_order_relaxed);
 }
@@ -2474,6 +2644,7 @@ enum BtnAction {
     ACT_RESET_ALL,
     ACT_SAVE,
     ACT_RESCAN,
+    ACT_FACE_DROPDOWN,
 };
 
 struct UiButton {
@@ -2519,6 +2690,47 @@ int g_hold_row     = -1;
 int g_hold_dir     = 0;
 uint64_t g_hold_next_ms = 0;
 
+bool g_dd_open = false;
+int  g_dd_hover = 0;
+RECT g_dd_btn_rc{256, 130, 624, 166};
+constexpr int kDdItemH = 34;
+
+int dd_item_count()
+{
+    return 1 + static_cast<int>(g_custom_morphs.size());
+}
+
+std::wstring dd_item_label(int idx)
+{
+    if (idx <= 0) return tr(L"原版 (露西亚原脸)", L"Vanilla (Lucia Default)");
+    if (idx <= static_cast<int>(g_custom_morphs.size())) return g_custom_morphs[idx - 1].name;
+    return L"";
+}
+
+RECT dd_popup_rect()
+{
+    const int vis = std::min(8, dd_item_count());
+    return {g_dd_btn_rc.left, g_dd_btn_rc.bottom + 4, g_dd_btn_rc.right, g_dd_btn_rc.bottom + 4 + vis * kDdItemH + 8};
+}
+
+void dd_select_item(int idx)
+{
+    const int max_i = static_cast<int>(g_custom_morphs.size());
+    idx = std::clamp(idx, 0, max_i);
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        const float prev = g_vals[SL_CUSTOM_FACE_SEL];
+        g_vals[SL_CUSTOM_FACE_SEL] = static_cast<float>(idx);
+        if (idx > 0 && prev < 0.5f && g_vals[SL_CUSTOM_MORPH] < 0.01f)
+            g_vals[SL_CUSTOM_MORPH] = 1.0f;
+    }
+    g_dd_open = false;
+    g_unsaved_changes = true;
+    g_dirty.store(true, std::memory_order_relaxed);
+    sync_custom_face_skin_for_sel(idx);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
 std::wstring g_toast_msg;
 uint64_t g_toast_until_ms = 0;
 bool g_toast_is_warn = false;
@@ -2535,9 +2747,63 @@ void set_toast(const wchar_t* msg, bool warn = false)
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
+float slider_hi_dyn(int id)
+{
+    if (id == SL_CUSTOM_FACE_SEL)
+        return static_cast<float>(std::max<size_t>(1, g_custom_morphs.size()));
+    return kSliders[id].hi;
+}
+
 void format_val(int id, float v, wchar_t* buf, size_t cap)
 {
-    if (kSliders[id].unit == UNIT_MM)
+    if (id == SL_CUSTOM_FACE_SEL) {
+        const int idx = static_cast<int>(std::lround(v));
+        if (g_custom_morphs.empty()) wcscpy(buf, g_lang_en ? L"None" : L"无文件");
+        else if (idx <= 0) wcscpy(buf, g_lang_en ? L"Vanilla" : L"原版");
+        else if (idx <= static_cast<int>(g_custom_morphs.size())) {
+            std::wstring nm = g_custom_morphs[idx - 1].name;
+            if (nm.size() > 11) nm = nm.substr(0, 10) + L"…";
+            wcsncpy(buf, nm.c_str(), cap - 1);
+            buf[cap - 1] = L'\0';
+        } else {
+            swprintf(buf, cap, L"#%d", idx);
+        }
+    } else if (id == SL_BROW_STYLE) {
+        static constexpr const wchar_t* kBrowZh[12] = {
+            L"0 原版剑眉", L"1 长平眉·艾莉", L"2 柔长平眉", L"3 中细平眉",
+            L"4 短密平眉", L"5 短细平眉", L"6 极短平眉", L"7 长款圆眉",
+            L"8 短圆眉1",  L"9 短圆眉2",  L"10 精致圆眉", L"11 经典剑眉"
+        };
+        static constexpr const wchar_t* kBrowEn[12] = {
+            L"0 Orig Angle", L"1 Flat Ellie", L"2 Flat Long",  L"3 Flat Med",
+            L"4 Flat Full",  L"5 Flat Fine",  L"6 Flat Mini",  L"7 Round Long",
+            L"8 Round S1",   L"9 Round S2",   L"10 Round S3",  L"11 Classic"
+        };
+        const int idx = std::clamp(static_cast<int>(std::lround(v)), 0, 11);
+        wcscpy(buf, g_lang_en ? kBrowEn[idx] : kBrowZh[idx]);
+    } else if (id == SL_EYE_HUE) {
+        const int hv = std::clamp(static_cast<int>(std::lround(v)), 0, 360);
+        if (hv == 0) wcscpy(buf, g_lang_en ? L"Vanilla" : L"原版");
+        else if (hv == 1) wcscpy(buf, g_lang_en ? L"Ellie TLOU2" : L"艾莉同款");
+        else if (hv == 2) wcscpy(buf, g_lang_en ? L"Ice Blue" : L"冰晶蓝");
+        else if (hv == 3) wcscpy(buf, g_lang_en ? L"Silver" : L"冷雾灰");
+        else {
+            const wchar_t* tag = L"";
+            if (!g_lang_en) {
+                if      (hv < 22 || hv >= 340) tag = L"绯红";
+                else if (hv < 52)              tag = L"琥珀";
+                else if (hv < 85)              tag = L"金绿";
+                else if (hv < 155)             tag = L"翡翠";
+                else if (hv < 195)             tag = L"青碧";
+                else if (hv < 245)             tag = L"深蓝";
+                else if (hv < 295)             tag = L"紫罗兰";
+                else                           tag = L"玫红";
+                swprintf(buf, cap, L"%d° %ls", hv, tag);
+            } else {
+                swprintf(buf, cap, L"%d°", hv);
+            }
+        }
+    } else if (kSliders[id].unit == UNIT_MM)
         swprintf(buf, cap, L"%+.1fmm", v * 1000.f);
     else if (kSliders[id].unit == UNIT_DEG) {
         if (v < 0.5f) wcscpy(buf, g_lang_en ? L"Off" : L"原版");
@@ -2567,12 +2833,27 @@ void step_slider(int row_idx, int dir)
     if (row_idx < 0 || row_idx >= static_cast<int>(g_rows.size()) || dir == 0) return;
     const int id = g_rows[row_idx].slider_id;
     const float st = step_size_for(id);
+    const float hi = (id == SL_CUSTOM_FACE_SEL) ? static_cast<float>(g_custom_morphs.size()) : kSliders[id].hi;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
-        float v = g_vals[id] + dir * st;
-        if (kSliders[id].unit == UNIT_IDX) v = std::round(v);
+        const float prev = g_vals[id];
+        float v = prev + dir * st;
+        if (id == SL_EYE_HUE) {
+            const int cur = static_cast<int>(std::lround(prev));
+            if (dir > 0) {
+                if (cur < 3) v = static_cast<float>(cur + 1);
+                else if (cur < 5) v = 5.0f;
+                else v = static_cast<float>(std::min(360, ((cur / 5) + 1) * 5));
+            } else {
+                if (cur <= 3) v = static_cast<float>(std::max(0, cur - 1));
+                else if (cur <= 5) v = 3.0f;
+                else v = static_cast<float>(((cur - 1) / 5) * 5);
+            }
+        } else if (kSliders[id].unit == UNIT_IDX) v = std::round(v);
         else if (kSliders[id].unit != UNIT_DEG && std::fabs(v) < st * 0.4f) v = 0.f;
-        g_vals[id] = std::clamp(v, kSliders[id].lo, kSliders[id].hi);
+        g_vals[id] = std::clamp(v, kSliders[id].lo, hi);
+        if (id == SL_CUSTOM_FACE_SEL && prev < 0.5f && g_vals[id] >= 0.5f && g_vals[SL_CUSTOM_MORPH] < 0.01f)
+            g_vals[SL_CUSTOM_MORPH] = 1.0f;
     }
     g_unsaved_changes = true;
     if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
@@ -2655,8 +2936,15 @@ void rebuild_layout()
 
     // Rows 2..2+N-1: Sliders inside card (y = 128 .. 436)
     int y = 128;
+    if (g_cur_tab == TAB_CHEEK) {
+        g_dd_btn_rc = {256, y + 3, kWinW - 36, y + 39};
+        g_buttons.push_back({g_dd_btn_rc, ACT_FACE_DROPDOWN, L"", false, false});
+        g_grid.push_back({-1, {ACT_FACE_DROPDOWN}});
+        y += 44;
+    }
     for (int id = 0; id < SL_COUNT; ++id) {
         if (kSliders[id].tab != g_cur_tab) continue;
+        if (id == SL_CUSTOM_FACE_SEL) continue;
         UiSliderRow r{};
         r.slider_id = id;
         r.row_rc   = {28,  y,      kWinW - 28, y + 42};
@@ -2734,7 +3022,7 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     SelectObject(hdc, g_f_title);
     SetTextColor(hdc, kColText);
     RECT title_rc{34, 10, kWinW - 234, 42};
-    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.2", L"Lucia 3D Face Sculptor  v1.2"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.3", L"Lucia 3D Face Sculptor  v1.3"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, g_f_sub);
     SetTextColor(hdc, kColSubText);
@@ -2746,10 +3034,46 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     const int foc_act = focused_button_action();
     const int foc_sl  = focused_slider_row();
 
+    float snap[SL_COUNT]{};
+    size_t head_cnt = 0;
+    uint32_t verts = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        std::memcpy(snap, g_vals, sizeof(snap));
+        head_cnt = g_heads.size();
+        if (!g_heads.empty()) verts = g_heads[0].n;
+    }
+
     // Draw buttons (with crisp white focus ring when selected by gamepad!)
     for (const auto& b : g_buttons) {
         const bool hov = (b.action == g_hover_action);
         const bool foc = (b.action == foc_act);
+        if (b.action == ACT_FACE_DROPDOWN) {
+            // Left label for the dropdown row
+            SelectObject(hdc, g_f_label);
+            SetTextColor(hdc, (hov || foc || g_dd_open) ? RGB(255, 255, 255) : kColText);
+            RECT lrc{42, b.rc.top - 3, b.rc.left - 8, b.rc.bottom + 3};
+            DrawTextW(hdc, tr(L"自定义脸模 (*.face)", L"Custom Face (*.face)"), -1, &lrc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            COLORREF fill = (g_dd_open || hov || foc) ? RGB(42, 48, 68) : kColBtn;
+            COLORREF border = (foc || g_dd_open) ? kColFocusRing : (hov ? kColAccent : kColBorder);
+            fill_round_rect(hdc, b.rc, 8, fill, border, (foc || g_dd_open) ? 2 : 1);
+
+            const int cur_sel = static_cast<int>(std::lround(snap[SL_CUSTOM_FACE_SEL]));
+            std::wstring cur_lbl = dd_item_label(cur_sel);
+            if (g_custom_morphs.empty())
+                cur_lbl = tr(L"原版 (未找到 *.face 文件)", L"Vanilla (no *.face found)");
+
+            SelectObject(hdc, g_f_btn);
+            SetTextColor(hdc, (cur_sel > 0) ? RGB(255, 130, 185) : kColText);
+            RECT trc{b.rc.left + 14, b.rc.top, b.rc.right - 34, b.rc.bottom};
+            DrawTextW(hdc, cur_lbl.c_str(), -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+            RECT arc{b.rc.right - 32, b.rc.top, b.rc.right - 8, b.rc.bottom};
+            SetTextColor(hdc, kColSubText);
+            DrawTextW(hdc, g_dd_open ? L"▲" : L"▼", -1, &arc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            continue;
+        }
         COLORREF fill = kColBtn;
         COLORREF border = kColBorder;
         int bw = 1;
@@ -2777,22 +3101,12 @@ void paint_studio(HWND hwnd, HDC hdc_out)
         }
     }
 
-    float snap[SL_COUNT]{};
-    size_t head_cnt = 0;
-    uint32_t verts = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_state_mutex);
-        std::memcpy(snap, g_vals, sizeof(snap));
-        head_cnt = g_heads.size();
-        if (!g_heads.empty()) verts = g_heads[0].n;
-    }
-
     // Draw sliders
     for (int i = 0; i < static_cast<int>(g_rows.size()); ++i) {
         const auto& r = g_rows[i];
         const int id = r.slider_id;
         const float v = snap[id];
-        const float lo = kSliders[id].lo, hi = kSliders[id].hi;
+        const float lo = kSliders[id].lo, hi = slider_hi_dyn(id);
         const float t = std::clamp((v - lo) / (hi - lo), 0.f, 1.f);
         const float t0 = std::clamp((0.f - lo) / (hi - lo), 0.f, 1.f);
 
@@ -2894,6 +3208,29 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     RECT src{22, 582, kWinW - 22, 608};
     DrawTextW(hdc, sbuf, -1, &src, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
+    // Draw floating dropdown popup ON TOP of all sliders/buttons when open
+    if (g_dd_open && g_cur_tab == TAB_CHEEK) {
+        RECT prc = dd_popup_rect();
+        fill_round_rect(hdc, prc, 10, RGB(24, 28, 42), kColAccent, 2);
+        const int cur_sel = static_cast<int>(std::lround(snap[SL_CUSTOM_FACE_SEL]));
+        const int cnt = std::min(8, dd_item_count());
+        for (int k = 0; k < cnt; ++k) {
+            RECT irc{prc.left + 6, prc.top + 4 + k * kDdItemH, prc.right - 6, prc.top + 4 + (k + 1) * kDdItemH - 2};
+            const bool is_cur = (k == cur_sel);
+            const bool is_hov = (k == g_dd_hover);
+            if (is_hov) {
+                fill_round_rect(hdc, irc, 6, kColAccent, kColFocusRing, 1);
+            } else if (is_cur) {
+                fill_round_rect(hdc, irc, 6, RGB(44, 34, 54), kColAccent, 1);
+            }
+            SelectObject(hdc, g_f_btn);
+            SetTextColor(hdc, is_hov ? RGB(255, 255, 255) : (is_cur ? RGB(255, 148, 198) : kColText));
+            std::wstring txt = (is_cur ? L"✓  " : L"    ") + dd_item_label(k);
+            RECT trc{irc.left + 10, irc.top, irc.right - 10, irc.bottom};
+            DrawTextW(hdc, txt.c_str(), -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
     HPEN bpen = CreatePen(PS_SOLID, 1, kColBorder);
     HGDIOBJ op = SelectObject(hdc, bpen), ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     Rectangle(hdc, 0, 0, kWinW, kWinH);
@@ -2922,6 +3259,7 @@ void revert_unsaved_changes()
         }
         g_dirty.store(true, std::memory_order_relaxed);
         sync_appearance_targets_from_vals(true);
+        sync_custom_face_skin_for_sel(0);
         logf("Panel closed without saving (no saved slot) -> reverted to vanilla");
     }
 }
@@ -2932,13 +3270,17 @@ void set_panel_visible(bool show)
     if (show) {
         rebuild_layout();
         g_panel_open.store(true, std::memory_order_relaxed);
+        if (g_cur_tab == TAB_SKIN)
+            mirror_unlock::prepare_lucia_brow_cache();
         ShowWindow(g_hwnd, SW_SHOW);
         SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         InvalidateRect(g_hwnd, nullptr, FALSE);
     } else {
+        g_dd_open = false;
         g_pending_confirm_act = ACT_NONE;
         g_pending_confirm_until = 0;
         revert_unsaved_changes();
+        mirror_unlock::release_lucia_brow_cache();
         g_panel_open.store(false, std::memory_order_relaxed);
         // Suppress game pad briefly for 220ms after closing so the RB+Down release never leaks to game
         g_suppress_game_until_ms.store(GetTickCount64() + 220ull, std::memory_order_relaxed);
@@ -2953,16 +3295,23 @@ void update_slider_from_x(int row_idx, int mx)
     const auto& r = g_rows[row_idx];
     const int id = r.slider_id;
     const float t = std::clamp(static_cast<float>(mx - r.track_rc.left) / std::max<int>(1, r.track_rc.right - r.track_rc.left), 0.f, 1.f);
-    float v = kSliders[id].lo + t * (kSliders[id].hi - kSliders[id].lo);
-    if (kSliders[id].unit == UNIT_IDX) {
+    const float hi = (id == SL_CUSTOM_FACE_SEL) ? static_cast<float>(g_custom_morphs.size()) : kSliders[id].hi;
+    float v = kSliders[id].lo + t * (hi - kSliders[id].lo);
+    if (id == SL_EYE_HUE) {
+        if (v < 3.5f) v = std::round(v);
+        else v = std::max(5.0f, std::round(v / 5.0f) * 5.0f);
+    } else if (kSliders[id].unit == UNIT_IDX) {
         v = std::round(v);
     } else if (kSliders[id].unit != UNIT_DEG) {
-        const float span = kSliders[id].hi - kSliders[id].lo;
+        const float span = hi - kSliders[id].lo;
         if (std::fabs(v) < span * 0.015f) v = 0.f;
     }
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
-        g_vals[id] = v;
+        const float prev = g_vals[id];
+        g_vals[id] = std::clamp(v, kSliders[id].lo, hi);
+        if (id == SL_CUSTOM_FACE_SEL && prev < 0.5f && g_vals[id] >= 0.5f && g_vals[SL_CUSTOM_MORPH] < 0.01f)
+            g_vals[SL_CUSTOM_MORPH] = 1.0f;
     }
     g_unsaved_changes = true;
     if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
@@ -2979,6 +3328,7 @@ void reset_all_to_vanilla()
     g_unsaved_changes = true;
     g_dirty.store(true, std::memory_order_relaxed);
     sync_appearance_targets_from_vals(true);
+    sync_custom_face_skin_for_sel(0);
     logf("Reset all sliders to vanilla preview (slot %d)", g_active_slot);
     set_toast(tr(L"已恢复原版预览（点【保存】才会永久生效）", L"Reset to vanilla preview (click Save to keep)"));
 }
@@ -3032,8 +3382,20 @@ void handle_button(int act)
         rebuild_layout();
         InvalidateRect(g_hwnd, nullptr, FALSE);
     } else if (act >= ACT_TAB0 && act <= ACT_TAB5) {
+        g_dd_open = false;
         g_cur_tab = act - ACT_TAB0;
+        if (g_cur_tab == TAB_SKIN)
+            mirror_unlock::prepare_lucia_brow_cache();
         rebuild_layout();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    } else if (act == ACT_FACE_DROPDOWN) {
+        if (g_dd_open) {
+            g_dd_open = false;
+        } else {
+            g_dd_open = true;
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            g_dd_hover = std::clamp(static_cast<int>(std::lround(g_vals[SL_CUSTOM_FACE_SEL])), 0, dd_item_count() - 1);
+        }
         InvalidateRect(g_hwnd, nullptr, FALSE);
     } else if (act == ACT_RESTORE_SLOT) {
         if (load_slot_from_ini(g_active_slot)) {
@@ -3061,6 +3423,7 @@ void handle_button(int act)
         switch_slot(act - ACT_SLOT1 + 1);
     } else if (act == ACT_SAVE) {
         save_slot_to_ini(g_active_slot);
+        mirror_unlock::commit_lucia_brow_style();
         g_committed_slot = g_active_slot;
         g_unsaved_changes = false;
         rebuild_layout();
@@ -3068,8 +3431,13 @@ void handle_button(int act)
         swprintf(m, 64, tr(L"方案 %d 已保存并永久锁死！", L"Slot %d Saved & Locked!"), g_active_slot);
         set_toast(m);
     } else if (act == ACT_RESCAN) {
+        load_all_custom_face_morphs();
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            for (auto& h : g_heads) bind_custom_morphs_to_head(h);
+        }
         g_rescan_req.store(true, std::memory_order_relaxed);
-        set_toast(tr(L"正在重新扫描露西亚头部...", L"Rescanning Lucia head..."));
+        set_toast(tr(L"正在重新扫描头部与 *.face 脸模...", L"Rescanning head & *.face files..."));
     }
 }
 
@@ -3088,6 +3456,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDBLCLK:
     case WM_LBUTTONDOWN: {
         const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (g_dd_open && g_cur_tab == TAB_CHEEK) {
+            RECT prc = dd_popup_rect();
+            if (PtInRect(&prc, pt)) {
+                const int idx = (pt.y - (prc.top + 4)) / kDdItemH;
+                if (idx >= 0 && idx < std::min(8, dd_item_count()))
+                    dd_select_item(idx);
+                return 0;
+            }
+            g_dd_open = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            if (PtInRect(&g_dd_btn_rc, pt)) return 0; // clicked header button to close
+        }
         for (const auto& b : g_buttons) {
             if (PtInRect(&b.rc, pt)) {
                 if (b.action != ACT_CLOSE) set_focus_to_action(b.action);
@@ -3134,6 +3514,19 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSEMOVE: {
         const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (g_dd_open && g_cur_tab == TAB_CHEEK) {
+            RECT prc = dd_popup_rect();
+            int new_h = -1;
+            if (PtInRect(&prc, pt)) {
+                const int idx = (pt.y - (prc.top + 4)) / kDdItemH;
+                if (idx >= 0 && idx < std::min(8, dd_item_count())) new_h = idx;
+            }
+            if (new_h != g_dd_hover) {
+                g_dd_hover = new_h;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
         if (g_drag_slider >= 0) {
             update_slider_from_x(g_drag_slider, pt.x);
             return 0;
@@ -3283,15 +3676,51 @@ DWORD WINAPI ui_thread(LPVOID param)
                 rb_used_combo = true;
                 set_panel_visible(!g_panel_open.load(std::memory_order_relaxed));
             } else if (g_panel_open.load(std::memory_order_relaxed)) {
+                if (g_dd_open && g_cur_tab == TAB_CHEEK) {
+                    // Gamepad navigation inside open dropdown popup
+                    int ud = 0;
+                    if (!rb_down) {
+                        if ((w & XINPUT_GAMEPAD_DPAD_UP) || st.Gamepad.sThumbLY > 18000) ud = -1;
+                        else if ((w & XINPUT_GAMEPAD_DPAD_DOWN) || st.Gamepad.sThumbLY < -18000) ud = +1;
+                    }
+                    if (ud != 0) {
+                        if (ud != prev_ud || now >= pad_ud_next_ms) {
+                            pad_ud_next_ms = now + (ud != prev_ud ? 240ull : 100ull);
+                            const int cnt = std::min(8, dd_item_count());
+                            if (cnt > 0) {
+                                g_dd_hover = (std::max(0, g_dd_hover) + ud + cnt) % cnt;
+                                InvalidateRect(g_hwnd, nullptr, FALSE);
+                            }
+                        }
+                    }
+                    prev_ud = ud;
+                    if (rising & XINPUT_GAMEPAD_A) {
+                        if (g_dd_hover >= 0) dd_select_item(g_dd_hover);
+                        else { g_dd_open = false; InvalidateRect(g_hwnd, nullptr, FALSE); }
+                    }
+                    if (rising & XINPUT_GAMEPAD_B) {
+                        g_dd_open = false;
+                        InvalidateRect(g_hwnd, nullptr, FALSE);
+                    }
+                    if (!rb_down) rb_used_combo = false;
+                    prev_w = w;
+                    continue;
+                }
                 // LB / RB quick tab switch
                 if (rising & XINPUT_GAMEPAD_LEFT_SHOULDER) {
+                    g_dd_open = false;
                     g_cur_tab = (g_cur_tab + TAB_COUNT - 1) % TAB_COUNT;
+                    if (g_cur_tab == TAB_SKIN)
+                        mirror_unlock::prepare_lucia_brow_cache();
                     rebuild_layout();
                     set_focus_to_slider(0);
                     InvalidateRect(g_hwnd, nullptr, FALSE);
                 }
                 if ((falling & XINPUT_GAMEPAD_RIGHT_SHOULDER) && !rb_used_combo) {
+                    g_dd_open = false;
                     g_cur_tab = (g_cur_tab + 1) % TAB_COUNT;
+                    if (g_cur_tab == TAB_SKIN)
+                        mirror_unlock::prepare_lucia_brow_cache();
                     rebuild_layout();
                     set_focus_to_slider(0);
                     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -3365,10 +3794,14 @@ DWORD WINAPI worker_thread(LPVOID param)
 {
     HMODULE self = reinterpret_cast<HMODULE>(param);
     init_paths(self);
-    logf("LuciaFaceSculpt v1.2 all-in-one DLL started (3D face sculpt + seamless skin/brow + integrated MirrorUnlock)");
+    logf("LuciaFaceSculpt v1.3 all-in-one DLL started (3D face sculpt + live skin/eyes/12-brows + integrated MirrorUnlock)");
 
     load_initial_ini();
     install_xinput_hooks();
+    d3d12_tex_swap::init(logf, []() {
+        g_skin_force_refresh.store(true, std::memory_order_relaxed);
+        g_skin_dirty.store(true, std::memory_order_relaxed);
+    });
 
     for (int i = 0; i < 600 && !g_game_base; ++i) {
         g_game_base = find_game_image();
@@ -3385,6 +3818,10 @@ DWORD WINAPI worker_thread(LPVOID param)
         g_game_base,
         [](const char* msg) { logf("%s", msg); },
         []() -> bool { return g_panel_open.load(std::memory_order_relaxed); });
+    mirror_unlock::set_on_brow_swapped_cb([]() {
+        g_brow_force_refresh.store(true, std::memory_order_relaxed);
+        g_brow_dirty.store(true, std::memory_order_relaxed);
+    });
 
     HANDLE ui = CreateThread(nullptr, 0, ui_thread, self, 0, nullptr);
     if (ui) CloseHandle(ui);
@@ -3392,13 +3829,23 @@ DWORD WINAPI worker_thread(LPVOID param)
     Sleep(2000);
     uint64_t last_apply_ms = 0;
     uint64_t last_check_ms = 0;
+    uint64_t delayed_scan_at_ms = 0;
     for (;;) {
         const uint64_t now = GetTickCount64();
 
         bool need_scan = g_rescan_req.exchange(false, std::memory_order_relaxed);
-        if (!need_scan && g_ped_reloaded.exchange(false, std::memory_order_relaxed)) {
+        if (g_ped_reloaded.exchange(false, std::memory_order_relaxed)) {
             std::lock_guard<std::mutex> lock(g_state_mutex);
-            if (any_nonzero(g_vals)) need_scan = true;
+            if (any_nonzero(g_vals)) {
+                need_scan = true;
+                // Also schedule one follow-up scan 750ms later in case Mirror/clone head vertex buffer
+                // finishes streaming slightly after sk_sort fires (zero ongoing overhead).
+                delayed_scan_at_ms = now + 750ull;
+            }
+        }
+        if (!need_scan && delayed_scan_at_ms != 0 && now >= delayed_scan_at_ms) {
+            delayed_scan_at_ms = 0;
+            need_scan = true;
         }
         if (!need_scan && (now - last_check_ms) >= 2000ull) {
             last_check_ms = now;

@@ -74,8 +74,9 @@ Write-Host "[2/3] Compiling LuciaFaceSculpt.dll..." -ForegroundColor Cyan
     -I $MhInc `
     (Join-Path $Root "src\lucia_face_sculpt.cpp") `
     (Join-Path $Root "src\mirror_unlock.cpp") `
+    (Join-Path $Root "src\d3d12_tex_swap.cpp") `
     $MhObjs `
-    -o $OutDll -lgdi32 -luser32 -lwinmm
+    -o $OutDll -lgdi32 -luser32 -lwinmm -lole32
 if ($LASTEXITCODE -ne 0) { throw "Failed compiling LuciaFaceSculpt.dll" }
 
 & $strip --strip-unneeded $OutDll
@@ -86,12 +87,12 @@ if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force $Stage | Out-Null
 
 Copy-Item $OutDll $Stage
+if (Test-Path (Join-Path $Root "assets")) {
+    Copy-Item (Join-Path $Root "assets\*") $Stage -Force
+}
 Copy-Item (Join-Path $Root "README.md") $Stage
 Copy-Item (Join-Path $Root "README.zh-CN.md") $Stage
 Copy-Item (Join-Path $Root "LICENSE") $Stage
-if (Test-Path (Join-Path $Root "optional")) {
-    Copy-Item (Join-Path $Root "optional") (Join-Path $Stage "optional") -Recurse -Force
-}
 
 $ZipPath = Join-Path $DistDir "LuciaFaceSculpt-$Version.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
