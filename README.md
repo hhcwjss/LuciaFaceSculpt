@@ -60,7 +60,8 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
    - Open Tab 6 (**Skin / Eyes / Brows**) to live-switch **all 12 female 3D eyebrows** and **Ellie / 360° eye irises**;
    - Click **Save & Lock Current Slot** to persist your look permanently.
 
-> **Custom `*.face` Support**: Drop any compatible `LFSM` v1/v2 `.face` file into `mods\` or `mods\faces\` and it will automatically appear in the dropdown.
+> **Custom `*.face` Support & Creation Guide**: Drop any compatible `LFSM` v1/v2 `.face` file into `mods\` or `mods\faces\` and it will automatically appear in the dropdown.
+> Want to turn any 3D character model into your own `.face` pack (3D head morph + 2K baked skin)? See the **[📖 Custom `*.face` Creation Guide (with binary spec, UV baking tips & copy-paste AI prompt)](docs/custom-face-guide/README.md)**.
 
 > **Tested Build**: GTA VI VODKA / LMB (`1.0.2.1`, `SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`). Other versions can easily be adapted using the included open-source code.
 
