@@ -2454,9 +2454,185 @@ void save_slot_to_ini(int slot)
     logf("Saved & locked slot %d", slot);
 }
 
+// ---- Customizable Hotkeys (Keyboard + Gamepad Combo, saved in LuciaFaceSculpt.ini) -------------
+
+int  g_toggle_vk    = VK_F6;
+WORD g_toggle_pad_a = XINPUT_GAMEPAD_RIGHT_SHOULDER;
+WORD g_toggle_pad_b = XINPUT_GAMEPAD_DPAD_DOWN;
+bool g_rebind_listening = false;
+bool g_rebind_wait_release = false;
+
+struct NamedVk { const wchar_t* name; int vk; };
+constexpr NamedVk kNamedVks[] = {
+    {L"F1", VK_F1}, {L"F2", VK_F2}, {L"F3", VK_F3}, {L"F4", VK_F4},
+    {L"F5", VK_F5}, {L"F6", VK_F6}, {L"F7", VK_F7}, {L"F8", VK_F8},
+    {L"F9", VK_F9}, {L"F10", VK_F10}, {L"F11", VK_F11}, {L"F12", VK_F12},
+    {L"Insert", VK_INSERT}, {L"Ins", VK_INSERT},
+    {L"Delete", VK_DELETE}, {L"Del", VK_DELETE},
+    {L"Home", VK_HOME}, {L"End", VK_END},
+    {L"PageUp", VK_PRIOR}, {L"PgUp", VK_PRIOR},
+    {L"PageDown", VK_NEXT}, {L"PgDn", VK_NEXT},
+    {L"Pause", VK_PAUSE}, {L"ScrollLock", VK_SCROLL},
+    {L"Numpad0", VK_NUMPAD0}, {L"Numpad1", VK_NUMPAD1}, {L"Numpad2", VK_NUMPAD2},
+    {L"Numpad3", VK_NUMPAD3}, {L"Numpad4", VK_NUMPAD4}, {L"Numpad5", VK_NUMPAD5},
+    {L"Numpad6", VK_NUMPAD6}, {L"Numpad7", VK_NUMPAD7}, {L"Numpad8", VK_NUMPAD8},
+    {L"Numpad9", VK_NUMPAD9},
+};
+
+struct NamedPadBtn { const wchar_t* name; const wchar_t* sym; WORD mask; };
+constexpr NamedPadBtn kNamedPadBtns[] = {
+    {L"RB",    L"RB",    XINPUT_GAMEPAD_RIGHT_SHOULDER},
+    {L"LB",    L"LB",    XINPUT_GAMEPAD_LEFT_SHOULDER},
+    {L"Up",    L"↑",     XINPUT_GAMEPAD_DPAD_UP},
+    {L"Down",  L"↓",     XINPUT_GAMEPAD_DPAD_DOWN},
+    {L"Left",  L"←",     XINPUT_GAMEPAD_DPAD_LEFT},
+    {L"Right", L"→",     XINPUT_GAMEPAD_DPAD_RIGHT},
+    {L"LS",    L"LS",    XINPUT_GAMEPAD_LEFT_THUMB},
+    {L"RS",    L"RS",    XINPUT_GAMEPAD_RIGHT_THUMB},
+    {L"Back",  L"Back",  XINPUT_GAMEPAD_BACK},
+    {L"View",  L"Back",  XINPUT_GAMEPAD_BACK},
+    {L"Start", L"Start", XINPUT_GAMEPAD_START},
+    {L"A",     L"A",     XINPUT_GAMEPAD_A},
+    {L"B",     L"B",     XINPUT_GAMEPAD_B},
+    {L"X",     L"X",     XINPUT_GAMEPAD_X},
+    {L"Y",     L"Y",     XINPUT_GAMEPAD_Y},
+};
+
+std::wstring trim_ws(const std::wstring& s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == L' ' || s[a] == L'\t')) ++a;
+    while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t')) --b;
+    return s.substr(a, b - a);
+}
+
+int parse_vk_name(const wchar_t* raw)
+{
+    std::wstring s = trim_ws(raw ? raw : L"");
+    if (s.empty() || _wcsicmp(s.c_str(), L"None") == 0 || _wcsicmp(s.c_str(), L"Off") == 0)
+        return 0;
+    for (const auto& kv : kNamedVks) {
+        if (_wcsicmp(s.c_str(), kv.name) == 0) return kv.vk;
+    }
+    if (s.size() == 1) {
+        wchar_t ch = s[0];
+        if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
+        if ((ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9'))
+            return static_cast<int>(ch);
+    }
+    if (s.size() > 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'X')) {
+        unsigned long v = wcstoul(s.c_str(), nullptr, 16);
+        if (v >= 1 && v <= 0xFE) return static_cast<int>(v);
+    }
+    return VK_F6;
+}
+
+std::wstring vk_to_name(int vk)
+{
+    if (vk <= 0) return L"None";
+    for (const auto& kv : kNamedVks) {
+        if (kv.vk == vk) return kv.name;
+    }
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))
+        return std::wstring(1, static_cast<wchar_t>(vk));
+    wchar_t buf[16]{};
+    swprintf(buf, 16, L"0x%02X", vk & 0xFF);
+    return buf;
+}
+
+WORD parse_pad_btn_name(const std::wstring& tok)
+{
+    std::wstring s = trim_ws(tok);
+    for (const auto& b : kNamedPadBtns) {
+        if (_wcsicmp(s.c_str(), b.name) == 0) return b.mask;
+    }
+    return 0;
+}
+
+const wchar_t* pad_btn_name(WORD mask, bool use_sym)
+{
+    for (const auto& b : kNamedPadBtns) {
+        if (b.mask == mask) return use_sym ? b.sym : b.name;
+    }
+    return L"";
+}
+
+void parse_pad_combo(const wchar_t* raw, WORD& out_a, WORD& out_b)
+{
+    std::wstring s = trim_ws(raw ? raw : L"");
+    if (s.empty() || _wcsicmp(s.c_str(), L"None") == 0 || _wcsicmp(s.c_str(), L"Off") == 0) {
+        out_a = 0; out_b = 0;
+        return;
+    }
+    const size_t plus = s.find(L'+');
+    if (plus == std::wstring::npos) {
+        out_a = XINPUT_GAMEPAD_RIGHT_SHOULDER;
+        out_b = XINPUT_GAMEPAD_DPAD_DOWN;
+        return;
+    }
+    const WORD a = parse_pad_btn_name(s.substr(0, plus));
+    const WORD b = parse_pad_btn_name(s.substr(plus + 1));
+    if (a && b && a != b) {
+        out_a = a; out_b = b;
+    } else {
+        out_a = XINPUT_GAMEPAD_RIGHT_SHOULDER;
+        out_b = XINPUT_GAMEPAD_DPAD_DOWN;
+    }
+}
+
+std::wstring format_pad_combo(bool use_sym)
+{
+    if (!g_toggle_pad_a || !g_toggle_pad_b) return L"Off";
+    return std::wstring(pad_btn_name(g_toggle_pad_a, use_sym)) + L"+" + pad_btn_name(g_toggle_pad_b, use_sym);
+}
+
+std::wstring format_hotkey_pill()
+{
+    const std::wstring kb = g_toggle_vk ? vk_to_name(g_toggle_vk) : L"Off";
+    const std::wstring gp = format_pad_combo(true);
+    return kb + L" / " + gp;
+}
+
+void save_hotkeys_to_ini()
+{
+    const std::wstring kb = vk_to_name(g_toggle_vk);
+    const std::wstring gp = (g_toggle_pad_a && g_toggle_pad_b) ? format_pad_combo(false) : L"None";
+    WritePrivateProfileStringW(L"General", L"ToggleKey", kb.c_str(), g_ini_path);
+    WritePrivateProfileStringW(L"General", L"ToggleGamepad", gp.c_str(), g_ini_path);
+}
+
+void load_hotkeys_from_ini()
+{
+    wchar_t kb_buf[32]{}, gp_buf[32]{};
+    GetPrivateProfileStringW(L"General", L"ToggleKey", L"__DEF__", kb_buf, 32, g_ini_path);
+    GetPrivateProfileStringW(L"General", L"ToggleGamepad", L"__DEF__", gp_buf, 32, g_ini_path);
+    bool write_defaults = false;
+    if (wcscmp(kb_buf, L"__DEF__") == 0) {
+        g_toggle_vk = VK_F6;
+        write_defaults = true;
+    } else {
+        g_toggle_vk = parse_vk_name(kb_buf);
+    }
+    if (wcscmp(gp_buf, L"__DEF__") == 0) {
+        g_toggle_pad_a = XINPUT_GAMEPAD_RIGHT_SHOULDER;
+        g_toggle_pad_b = XINPUT_GAMEPAD_DPAD_DOWN;
+        write_defaults = true;
+    } else {
+        parse_pad_combo(gp_buf, g_toggle_pad_a, g_toggle_pad_b);
+    }
+    if (write_defaults) save_hotkeys_to_ini();
+    char kb_u8[32]{}, gp_u8[32]{};
+    const std::wstring kbs = vk_to_name(g_toggle_vk);
+    const std::wstring gps = (g_toggle_pad_a && g_toggle_pad_b) ? format_pad_combo(false) : L"None";
+    WideCharToMultiByte(CP_UTF8, 0, kbs.c_str(), -1, kb_u8, sizeof(kb_u8), nullptr, nullptr);
+    WideCharToMultiByte(CP_UTF8, 0, gps.c_str(), -1, gp_u8, sizeof(gp_u8), nullptr, nullptr);
+    logf("Hotkeys loaded: ToggleKey=%s ToggleGamepad=%s", kb_u8, gp_u8);
+}
+
 void load_initial_ini()
 {
     load_all_custom_face_morphs();
+    load_hotkeys_from_ini();
     wchar_t lang[16]{};
     GetPrivateProfileStringW(L"General", L"Lang", L"zh", lang, 16, g_ini_path);
     g_lang_en = (_wcsicmp(lang, L"en") == 0);
@@ -2658,6 +2834,7 @@ enum BtnAction {
     ACT_NONE = 0,
     ACT_CLOSE,
     ACT_LANG,
+    ACT_HOTKEY,
     ACT_TAB0, ACT_TAB1, ACT_TAB2, ACT_TAB3, ACT_TAB4, ACT_TAB5,
     ACT_SLOT1, ACT_SLOT2, ACT_SLOT3,
     ACT_RESTORE_SLOT,
@@ -2938,10 +3115,13 @@ void rebuild_layout()
     g_rows.clear();
     g_grid.clear();
 
-    // Row 0 (Header): CN/EN toggle (focusable) + Close (mouse-only)
-    g_buttons.push_back({{kWinW - 224, 11, kWinW - 156, 41}, ACT_LANG,  g_lang_en ? L"中文" : L"EN", false, false});
-    g_buttons.push_back({{kWinW - 46,  11, kWinW - 14,  41}, ACT_CLOSE, L"×", false, false});
-    g_grid.push_back({-1, {ACT_LANG}});
+    // Row 0 (Header): CN/EN toggle + Hotkey rebind pill (both focusable) + Close (mouse-only)
+    g_buttons.push_back({{kWinW - 234, 11, kWinW - 170, 41}, ACT_LANG,   g_lang_en ? L"中文" : L"EN", false, false});
+    g_buttons.push_back({{kWinW - 164, 11, kWinW - 52,  41}, ACT_HOTKEY,
+                         g_rebind_listening ? tr(L"请按新键...", L"Press Key...") : format_hotkey_pill(),
+                         g_rebind_listening, g_rebind_listening});
+    g_buttons.push_back({{kWinW - 46,  11, kWinW - 14,  41}, ACT_CLOSE,  L"×", false, false});
+    g_grid.push_back({-1, {ACT_LANG, ACT_HOTKEY}});
 
     // Row 1: 6 Category Tabs directly below header (y = 64..102)
     const int ty = 64, th = 38, tw = 98, tgap = 6;
@@ -3041,13 +3221,8 @@ void paint_studio(HWND hwnd, HDC hdc_out)
 
     SelectObject(hdc, g_f_title);
     SetTextColor(hdc, kColText);
-    RECT title_rc{34, 10, kWinW - 234, 42};
+    RECT title_rc{34, 10, kWinW - 242, 42};
     DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.3", L"Lucia 3D Face Sculptor  v1.3"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, g_f_sub);
-    SetTextColor(hdc, kColSubText);
-    RECT hint_rc{kWinW - 150, 12, kWinW - 52, 42};
-    DrawTextW(hdc, L"F6 / RB+↓", -1, &hint_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     fill_round_rect(hdc, {20, 114, kWinW - 20, 448}, 12, kColCard, kColBorder, 1);
 
@@ -3198,10 +3373,13 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     SelectObject(hdc, g_f_sub);
     SetTextColor(hdc, RGB(122, 132, 160));
     RECT pad_rc{22, 556, kWinW - 22, 578};
-    DrawTextW(hdc,
-              tr(L"手柄: RB+↓ 开关 · ↑↓←→ 全界面导航/调滑条 · LB/RB 切页 · A 确认按钮 · X 滑条归零 · 右摇杆转视角",
-                 L"Pad: RB+Down Toggle · D-Pad Navigate/Adjust · LB/RB Tabs · A Confirm · X Reset Slider · RS Camera"),
-              -1, &pad_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    wchar_t leg_buf[256]{};
+    const std::wstring gp_sym = format_pad_combo(true);
+    if (g_lang_en)
+        swprintf(leg_buf, 256, L"Pad: %ls Toggle · D-Pad Navigate/Adjust · LB/RB Tabs · A Confirm · X Reset · RS Camera", gp_sym.c_str());
+    else
+        swprintf(leg_buf, 256, L"手柄: %ls 开关 · ↑↓←→ 全界面导航/调滑条 · LB/RB 切页 · A 确认 · X 归零 · 右摇杆转视角", gp_sym.c_str());
+    DrawTextW(hdc, leg_buf, -1, &pad_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     wchar_t sbuf[256]{};
     if (!g_toast_msg.empty() && GetTickCount64() < g_toast_until_ms) {
@@ -3297,6 +3475,8 @@ void set_panel_visible(bool show)
         InvalidateRect(g_hwnd, nullptr, FALSE);
     } else {
         g_dd_open = false;
+        g_rebind_listening = false;
+        g_rebind_wait_release = false;
         g_pending_confirm_act = ACT_NONE;
         g_pending_confirm_until = 0;
         revert_unsaved_changes();
@@ -3400,6 +3580,17 @@ void handle_button(int act)
         g_lang_en = !g_lang_en;
         WritePrivateProfileStringW(L"General", L"Lang", g_lang_en ? L"en" : L"zh", g_ini_path);
         rebuild_layout();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    } else if (act == ACT_HOTKEY) {
+        g_dd_open = false;
+        g_rebind_listening = !g_rebind_listening;
+        g_rebind_wait_release = g_rebind_listening;
+        rebuild_layout();
+        if (g_rebind_listening)
+            set_toast(tr(L"按键盘任意键改快捷键，或同时按两个手柄键改组合（ESC 取消）",
+                         L"Press any keyboard key OR 2 gamepad buttons to rebind (ESC cancels)"), true);
+        else
+            set_toast(tr(L"已取消改键", L"Rebind cancelled"));
         InvalidateRect(g_hwnd, nullptr, FALSE);
     } else if (act >= ACT_TAB0 && act <= ACT_TAB5) {
         g_dd_open = false;
@@ -3657,12 +3848,23 @@ DWORD WINAPI ui_thread(LPVOID param)
     HINSTANCE hinst = reinterpret_cast<HINSTANCE>(param);
     create_overlay_window(hinst);
 
-    bool prev_f6 = false;
+    bool prev_vk_down = false;
     WORD prev_w = 0;
     bool rb_used_combo = false;
+    bool lb_used_combo = false;
     uint64_t pad_lr_next_ms = 0;
     uint64_t pad_ud_next_ms = 0;
     int prev_lr = 0, prev_ud = 0;
+
+    static constexpr int kBindableVks[] = {
+        VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
+        VK_INSERT, VK_DELETE, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_PAUSE, VK_SCROLL,
+        VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
+        VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9,
+        '0','1','2','3','4','5','6','7','8','9',
+        'A','B','C','D','E','F','G','H','I','J','K','L','M',
+        'N','O','P','Q','R','S','T','U','V','W','X','Y','Z'
+    };
 
     MSG msg{};
     for (;;) {
@@ -3677,9 +3879,80 @@ DWORD WINAPI ui_thread(LPVOID param)
             step_slider(g_hold_row, g_hold_dir);
         }
 
-        const bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
-        if (f6 && !prev_f6) set_panel_visible(!g_panel_open.load(std::memory_order_relaxed));
-        prev_f6 = f6;
+        // Live hotkey rebind mode (when user clicked the top-right hotkey pill)
+        if (g_rebind_listening && g_panel_open.load(std::memory_order_relaxed)) {
+            XINPUT_STATE rst{};
+            const WORD rw = (read_raw_xinput(&rst) == ERROR_SUCCESS) ? rst.Gamepad.wButtons : 0;
+            if (g_rebind_wait_release) {
+                const bool lmb = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+                const bool esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+                if (!lmb && !esc && rw == 0) g_rebind_wait_release = false;
+                prev_w = rw;
+                Sleep(16);
+                continue;
+            }
+            if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+                g_rebind_listening = false;
+                rebuild_layout();
+                set_toast(tr(L"已取消改键", L"Rebind cancelled"));
+                InvalidateRect(g_hwnd, nullptr, FALSE);
+                prev_w = rw;
+                Sleep(16);
+                continue;
+            }
+            int picked_vk = 0;
+            for (int vk : kBindableVks) {
+                if ((GetAsyncKeyState(vk) & 0x8000) != 0) { picked_vk = vk; break; }
+            }
+            if (picked_vk != 0) {
+                g_toggle_vk = picked_vk;
+                g_rebind_listening = false;
+                save_hotkeys_to_ini();
+                rebuild_layout();
+                wchar_t msg_b[96]{};
+                swprintf(msg_b, 96, tr(L"键盘开关快捷键已改为: %ls", L"Keyboard hotkey set to: %ls"),
+                         vk_to_name(picked_vk).c_str());
+                set_toast(msg_b);
+                InvalidateRect(g_hwnd, nullptr, FALSE);
+                prev_vk_down = true;
+                prev_w = rw;
+                Sleep(16);
+                continue;
+            }
+            // Check 2-button gamepad combo
+            WORD pad_btns[2]{}; int pad_cnt = 0;
+            for (const auto& b : kNamedPadBtns) {
+                if (b.mask == XINPUT_GAMEPAD_BACK && pad_cnt > 0 && pad_btns[0] == XINPUT_GAMEPAD_BACK) continue;
+                if (rw & b.mask) {
+                    bool dup = (pad_cnt > 0 && pad_btns[0] == b.mask);
+                    if (!dup && pad_cnt < 2) pad_btns[pad_cnt++] = b.mask;
+                }
+            }
+            if (pad_cnt == 2) {
+                g_toggle_pad_a = pad_btns[0];
+                g_toggle_pad_b = pad_btns[1];
+                g_rebind_listening = false;
+                save_hotkeys_to_ini();
+                rebuild_layout();
+                wchar_t msg_b[96]{};
+                swprintf(msg_b, 96, tr(L"手柄开关组合键已改为: %ls", L"Gamepad combo set to: %ls"),
+                         format_pad_combo(true).c_str());
+                set_toast(msg_b);
+                InvalidateRect(g_hwnd, nullptr, FALSE);
+                if ((rw & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0) rb_used_combo = true;
+                if ((rw & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0)  lb_used_combo = true;
+                prev_w = rw;
+                Sleep(16);
+                continue;
+            }
+            prev_w = rw;
+            Sleep(16);
+            continue;
+        }
+
+        const bool vk_now = (g_toggle_vk != 0) && ((GetAsyncKeyState(g_toggle_vk) & 0x8000) != 0);
+        if (vk_now && !prev_vk_down) set_panel_visible(!g_panel_open.load(std::memory_order_relaxed));
+        prev_vk_down = vk_now;
 
         XINPUT_STATE st{};
         if (read_raw_xinput(&st) == ERROR_SUCCESS) {
@@ -3688,12 +3961,15 @@ DWORD WINAPI ui_thread(LPVOID param)
             const WORD falling = static_cast<WORD>(prev_w & ~w);
 
             const bool rb_down = (w & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
-            const bool down_now = (w & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
+            const bool lb_down = (w & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;
+            const bool pad_a_now = (g_toggle_pad_a != 0) && ((w & g_toggle_pad_a) != 0);
+            const bool pad_b_now = (g_toggle_pad_b != 0) && ((w & g_toggle_pad_b) != 0);
 
-            // RB + D-Pad Down: ONLY gamepad shortcut to open AND close the panel
-            if ((rb_down && (rising & XINPUT_GAMEPAD_DPAD_DOWN)) ||
-                (down_now && (rising & XINPUT_GAMEPAD_RIGHT_SHOULDER))) {
-                rb_used_combo = true;
+            // Customizable 2-button gamepad combo (default RB + D-Pad Down)
+            if (g_toggle_pad_a && g_toggle_pad_b &&
+                ((pad_a_now && (rising & g_toggle_pad_b)) || (pad_b_now && (rising & g_toggle_pad_a)))) {
+                if (rb_down) rb_used_combo = true;
+                if (lb_down) lb_used_combo = true;
                 set_panel_visible(!g_panel_open.load(std::memory_order_relaxed));
             } else if (g_panel_open.load(std::memory_order_relaxed)) {
                 if (g_dd_open && g_cur_tab == TAB_CHEEK) {
@@ -3723,11 +3999,12 @@ DWORD WINAPI ui_thread(LPVOID param)
                         InvalidateRect(g_hwnd, nullptr, FALSE);
                     }
                     if (!rb_down) rb_used_combo = false;
+                    if (!lb_down) lb_used_combo = false;
                     prev_w = w;
                     continue;
                 }
                 // LB / RB quick tab switch
-                if (rising & XINPUT_GAMEPAD_LEFT_SHOULDER) {
+                if ((falling & XINPUT_GAMEPAD_LEFT_SHOULDER) && !lb_used_combo) {
                     g_dd_open = false;
                     g_cur_tab = (g_cur_tab + TAB_COUNT - 1) % TAB_COUNT;
                     if (g_cur_tab == TAB_SKIN)
@@ -3803,6 +4080,7 @@ DWORD WINAPI ui_thread(LPVOID param)
             }
 
             if (!rb_down) rb_used_combo = false;
+            if (!lb_down) lb_used_combo = false;
             prev_w = w;
         }
         Sleep(15);

@@ -81,9 +81,12 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
 ### Keyboard & Mouse
 | Input | Action |
 | :--- | :--- |
-| **`F6`** | Open / Hide overlay |
+| **`F6`** *(customizable)* | Open / Hide overlay |
+| **Click top-right `F6 / RB+↓` pill** | **Live in-game rebind** (press any keyboard key or any 2-button gamepad combo; auto-saved) |
 | **Drag Header** | Move overlay window |
 | **Drag Track / Click `−` `+`** | Adjust slider smoothly or step finely (hold `−`/`+` to repeat) |
+
+> **Manual Hotkey Config (if conflicting with another mod)**: Edit `[General]` in `mods\LuciaFaceSculpt\LuciaFaceSculpt.ini`: `ToggleKey=F6` (`F1`–`F12`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Numpad0`–`9`, `A`–`Z`, `0`–`9`, `None`, or hex VK like `0x77`) and `ToggleGamepad=RB+Down` (any 2-button combo like `LB+Down`, `RB+Up`, `LB+LS`, `Back+Down`, or `None`).
 
 ---
 

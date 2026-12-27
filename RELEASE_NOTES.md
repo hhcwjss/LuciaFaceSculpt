@@ -10,6 +10,8 @@
   - 支持游戏内全部 12 款女性 3D 眉毛（含多种平眉、圆眉、挑眉）在面板内预缓存后 **0 ms 纯同步实时切换**（主角与镜子双同步），关闭面板自动释放多余缓存，保存时自动持久化并在重新照镜子/换装时保持一致。
 - **新增「嘴角缝隙」独立精调滑条**：
   - 位于「嘴唇嘴型」分页，精准作用于嘴角两侧暗缝区域（负值淡化收短、正值自然拉宽），完全不影响嘴唇中部形态，也不会拉扯两颊产生凹陷。
+- **支持自定义开关面板快捷键（键盘 + 手柄组合键）**：
+  - 点击面板右上角 **`F6 / RB+↓`** 按钮可直接游戏内改键（按键盘键改键盘热键，或同时按两个手柄键改手柄组合），也可在 `mods\LuciaFaceSculpt\LuciaFaceSculpt.ini` 中手动配置 `ToggleKey` 和 `ToggleGamepad`，避免与其他 Mod 键位冲突。
 - **D3D12 显存贴图安全生命周期接管**：
   - 彻底修复游戏流式卸载/重新载入露西亚贴图后，不保存关闭面板或切皮/换瞳可能触发 D3D12 崩溃的问题；贴图被游戏换新时自动安全释放并重新捕获套用。
 
@@ -25,5 +27,7 @@
   - Pre-caches all 12 female 3D eyebrow styles in GTA VI on Tab 6 for **0 ms synchronous switching** on both gameplay Lucia and the Mirror clone, automatically releases unused cached collections on panel close, and pins your saved eyebrow across Mirror re-entry and outfit swaps.
 - **Targeted Mouth-Corner Slit Slider**:
   - Added to Tab 3 (**Lips**): adjusts the recessed mouth-corner slit cleanly (`-50%` softens/shortens, `+50%` extends along the facial arc) with zero central-lip distortion and zero cheek pinching.
+- **Customizable Panel Toggle Hotkeys (Keyboard + Gamepad Combo)**:
+  - Click the top-right **`F6 / RB+↓`** button inside the overlay to rebind on the fly (any keyboard key or 2-button gamepad combo), or edit `ToggleKey` / `ToggleGamepad` in `mods\LuciaFaceSculpt\LuciaFaceSculpt.ini` to avoid conflicts with other mods.
 - **Safe D3D12 Texture Lifetime Management**:
   - Fixed GPU use-after-free crashes when GTA VI streams out and reloads Lucia's face/eye textures during gameplay or unsaved panel reverts; automatically drops streamed-out resources and re-captures fresh ones cleanly.
