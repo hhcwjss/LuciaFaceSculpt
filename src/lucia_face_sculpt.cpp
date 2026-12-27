@@ -204,7 +204,7 @@ constexpr SliderDef kSliders[SL_COUNT] = {
     {TAB_SKIN,  "brow_style",  L"眉毛款式 (全12款实时切换)",   L"Eyebrow Style (All 12)",   0.0f,   11.0f, UNIT_IDX},
     {TAB_SKIN,  "brow_hue",    L"眉毛颜色 (0=原版, 1~360)",    L"Brow Color (0=Off)",       0.0f,  360.0f, UNIT_DEG},
     {TAB_SKIN,  "brow_light",  L"眉毛明暗 (负深黑正浅柔)",     L"Brow Brightness",         -0.50f,  0.50f, UNIT_PCT},
-    {TAB_SKIN,  "eye_hue",     L"眼瞳颜色 (原版/艾莉/360°)",   L"Eye Iris (Ellie/360°)",    0.0f,  360.0f, UNIT_DEG},
+    {TAB_SKIN,  "eye_hue",     L"眼瞳颜色 (0=原版, 360°)",     L"Eye Iris Color (360°)",    0.0f,  360.0f, UNIT_DEG},
     {TAB_SKIN,  "eye_light",   L"眼瞳明暗 (负深邃正通透)",     L"Eye Brightness",          -0.50f,  0.50f, UNIT_PCT},
 };
 
@@ -2770,21 +2770,21 @@ void format_val(int id, float v, wchar_t* buf, size_t cap)
         }
     } else if (id == SL_BROW_STYLE) {
         static constexpr const wchar_t* kBrowZh[12] = {
-            L"0 原版剑眉", L"1 长平眉·艾莉", L"2 柔长平眉", L"3 中细平眉",
+            L"0 原版剑眉", L"1 长平眉",   L"2 柔长平眉", L"3 中细平眉",
             L"4 短密平眉", L"5 短细平眉", L"6 极短平眉", L"7 长款圆眉",
             L"8 短圆眉1",  L"9 短圆眉2",  L"10 精致圆眉", L"11 经典剑眉"
         };
         static constexpr const wchar_t* kBrowEn[12] = {
-            L"0 Orig Angle", L"1 Flat Ellie", L"2 Flat Long",  L"3 Flat Med",
-            L"4 Flat Full",  L"5 Flat Fine",  L"6 Flat Mini",  L"7 Round Long",
-            L"8 Round S1",   L"9 Round S2",   L"10 Round S3",  L"11 Classic"
+            L"0 Orig Angle", L"1 Flat Long 1", L"2 Flat Long 2", L"3 Flat Med",
+            L"4 Flat Full",  L"5 Flat Fine",   L"6 Flat Mini",   L"7 Round Long",
+            L"8 Round S1",   L"9 Round S2",    L"10 Round S3",   L"11 Classic"
         };
         const int idx = std::clamp(static_cast<int>(std::lround(v)), 0, 11);
         wcscpy(buf, g_lang_en ? kBrowEn[idx] : kBrowZh[idx]);
     } else if (id == SL_EYE_HUE) {
         const int hv = std::clamp(static_cast<int>(std::lround(v)), 0, 360);
         if (hv == 0) wcscpy(buf, g_lang_en ? L"Vanilla" : L"原版");
-        else if (hv == 1) wcscpy(buf, g_lang_en ? L"Ellie TLOU2" : L"艾莉同款");
+        else if (hv == 1) wcscpy(buf, g_lang_en ? L"Sage Green" : L"浅灰绿");
         else if (hv == 2) wcscpy(buf, g_lang_en ? L"Ice Blue" : L"冰晶蓝");
         else if (hv == 3) wcscpy(buf, g_lang_en ? L"Silver" : L"冷雾灰");
         else {
