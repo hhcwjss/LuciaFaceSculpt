@@ -75,7 +75,7 @@ struct LfsmVert {
    - Multiply by the safe-region mask (neck, scalp, inner eye, mouth interior → `0`), symmetrize, and smooth.
 3. **Bake Skin onto Lucia's Native UV (Optional but Recommended)**:
    - Project/bake the source albedo & normal maps onto Lucia's `1024×1024` head UV.
-   - **Important polish**: Paint out baked-in eyebrows (GTA VI uses real 3D eyebrows), clean dark baked eye-socket shadows, feather neck/scalp edges to match Lucia's vanilla skin tone, and **keep the vanilla teeth region intact** (composite onto `assets/vanilla_lucia.skin` as the base layer).
+   - **Important polish**: Paint out baked-in eyebrows (GTA VI uses real 3D eyebrows), clean dark baked eye-socket shadows, **re-align nostril shading to Lucia's exact nostril UV** (`x=456..568, y=400..462` in `1024×1024`) by transferring the luminance ratio of `vanilla_lucia.skin` onto the character's nose skin tone (prevents dark smudges spilling onto the outer nostril rim!), feather neck/scalp edges to match Lucia's vanilla skin tone, and **keep the vanilla teeth region intact**.
 4. **Encode BC1/BC5 & Pack `LFSM` v2**:
    ```powershell
    texconv -f BC1_UNORM_SRGB -m 9 -y face_albedo.png   # 699,048 B after DDS header
@@ -114,6 +114,6 @@ struct LfsmVert {
 Please convert <path-to-character-model> into a single-file LFSM v2 .face pack (<name>.face) for LuciaFaceSculpt, following docs/custom-face-guide/README.md:
 1. Read Lucia's exact 8,983-vertex LOD0 head reference (orig_xyz) from assets/face/lara_croft.face and her vanilla head skin base from assets/vanilla_lucia.skin.
 2. Rigidly align the target head to Lucia's coordinate system, perform non-rigid fitting with safe-region masking (fade neck, back of head, hairline, inner eyelids, and mouth interior to 0), symmetrize across X=0, and Laplacian-smooth delta_xyz.
-3. Project/bake the target head's albedo and normal maps onto Lucia's 1024x1024 UV: remove painted-on eyebrows and dark eye-socket shadows, preserve Lucia's vanilla teeth area, and feather neck edges cleanly into the vanilla base skin.
+3. Project/bake the target head's albedo and normal maps onto Lucia's 1024x1024 UV: remove painted-on eyebrows and dark eye-socket shadows, re-align nostril shading (x=456..568, y=400..462) using vanilla_lucia.skin's exact nostril luminance ratio so no dark smudge appears on the outer nostril rim, preserve Lucia's vanilla teeth area, and feather neck edges cleanly into the vanilla base skin.
 4. Encode 9-mip BC1_UNORM_SRGB (699,048 B) and BC5_UNORM (1,398,096 B), pack into <name>.face (LFSM v2), and render a front/side preview image for me to verify.
 ```

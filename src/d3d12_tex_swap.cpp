@@ -69,6 +69,14 @@ constexpr uint32_t kNrmRowByteOff  = 184 * 16; // 2944
 constexpr uint64_t kNrmSig0        = 0xCC0D58FAB3F48284ull;
 constexpr uint64_t kNrmSig1        = 0x5310AF49E8DC797Aull;
 
+// Mip-1 (512x512, mips=8) teeth signatures auto-extracted from vanilla_lucia.skin at startup
+constexpr uint32_t kTeethBy512     = 110;
+constexpr uint32_t kAlbRowByte512  = 90 * 8;   // 720
+constexpr uint32_t kNrmRowByte512  = 92 * 16;  // 1472
+uint64_t g_alb512_sig0 = 0, g_alb512_sig1 = 0;
+uint64_t g_nrm512_sig0 = 0, g_nrm512_sig1 = 0;
+std::atomic<bool> g_has_512_sigs{false};
+
 // Lucia real 3D eyeball 512x512 BC7_UNORM_SRGB (mips=8) signatures at block (by=64, bx=52)
 constexpr uint32_t kEyeBy          = 64;
 constexpr uint32_t kEyeRowByteOff  = 52 * 16; // 832
@@ -96,6 +104,15 @@ DXGI_FORMAT         g_albedo_copy_fmt = DXGI_FORMAT_BC1_UNORM_SRGB;
 DXGI_FORMAT         g_normal_copy_fmt = DXGI_FORMAT_BC5_UNORM;
 UINT                g_albedo_slice_base = 0;
 UINT                g_normal_slice_base = 0;
+
+ID3D12Resource*     g_albedo512_res = nullptr;
+ID3D12Resource*     g_normal512_res = nullptr;
+D3D12_RESOURCE_DESC g_albedo512_desc{};
+D3D12_RESOURCE_DESC g_normal512_desc{};
+DXGI_FORMAT         g_albedo512_copy_fmt = DXGI_FORMAT_BC1_UNORM_SRGB;
+DXGI_FORMAT         g_normal512_copy_fmt = DXGI_FORMAT_BC5_UNORM;
+UINT                g_albedo512_slice_base = 0;
+UINT                g_normal512_slice_base = 0;
 
 struct EyeTarget {
     ID3D12Resource*     res = nullptr;
@@ -141,9 +158,11 @@ uint8_t*           g_rb_mapped = nullptr;
 uint32_t           g_rb_cursor = 0;
 
 enum ProbeKind : uint8_t {
-    PROBE_SKIN_BC1 = 0,
-    PROBE_SKIN_BC5 = 1,
-    PROBE_EYE_BC7  = 2,
+    PROBE_SKIN_BC1     = 0,
+    PROBE_SKIN_BC5     = 1,
+    PROBE_EYE_BC7      = 2,
+    PROBE_SKIN512_BC1  = 3,
+    PROBE_SKIN512_BC5  = 4,
 };
 
 struct PendingProbe {
@@ -540,9 +559,10 @@ bool ensure_upload_pipeline_locked()
 void record_texture_upload(ID3D12GraphicsCommandList* cl, ID3D12Resource* dst_res,
                            UINT base_dim, UINT max_mips,
                            DXGI_FORMAT fmt, UINT res_mips, UINT slice_base, UINT bsz,
-                           const std::vector<uint8_t>& dds, size_t& up_cursor)
+                           const std::vector<uint8_t>& dds, size_t& up_cursor, UINT start_mip = 0)
 {
-    const UINT use_mips = std::min<UINT>(res_mips, max_mips);
+    const UINT avail_mips = (max_mips > start_mip) ? (max_mips - start_mip) : 0;
+    const UINT use_mips = std::min<UINT>(res_mips, avail_mips);
     const D3D12_RESOURCE_STATES kShaderState =
         static_cast<D3D12_RESOURCE_STATES>(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
                                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -556,7 +576,7 @@ void record_texture_upload(ID3D12GraphicsCommandList* cl, ID3D12Resource* dst_re
 
     for (UINT m = 0; m < use_mips; ++m) {
         UINT w, h, rows, lin_pitch; size_t dds_off;
-        mip_info(base_dim, m, bsz, w, h, rows, lin_pitch, dds_off);
+        mip_info(base_dim, start_mip + m, bsz, w, h, rows, lin_pitch, dds_off);
         if (dds_off + size_t(rows) * lin_pitch > dds.size()) break;
         up_cursor = (up_cursor + 511u) & ~size_t(511u);
         const UINT aligned_pitch = (lin_pitch + 255u) & ~255u;
@@ -634,6 +654,28 @@ void STDMETHODCALLTYPE detour_CopyTextureRegion(
                         }
                     }
                 }
+                else if (g_has_512_sigs.load(std::memory_order_relaxed) && is_mip0 && dd.Width == 512 && dd.Height == 512 && dd.MipLevels == 8 &&
+                         (is_bc1_fmt(dd.Format) || is_bc5_fmt(dd.Format))) {
+                    const bool bc1 = is_bc1_fmt(dd.Format) && (pDst->pResource != g_albedo512_res);
+                    const bool bc5 = is_bc5_fmt(dd.Format) && (pDst->pResource != g_normal512_res);
+                    const UINT min_rp = bc1 ? 1024u : 2048u;
+                    if ((bc1 || bc5) && fp.Width == 512 && fp.Height == 512 && fp.RowPitch >= min_rp) {
+                        const uint64_t src_off = pSrc->PlacedFootprint.Offset +
+                                                 uint64_t(kTeethBy512) * uint64_t(fp.RowPitch) +
+                                                 uint64_t(bc1 ? kAlbRowByte512 : kNrmRowByte512);
+                        std::lock_guard<std::mutex> lock(g_mtx);
+                        if (ensure_readback_locked(self)) {
+                            const uint32_t slot = (g_rb_cursor++) % kRbSlots;
+                            std::memset(g_rb_mapped + size_t(slot) * 16, 0, 16);
+                            copy_buf_region(self, g_rb_buf, uint64_t(slot) * 16, pSrc->pResource, src_off, 16);
+                            pDst->pResource->AddRef();
+                            g_probes.push_back({pDst->pResource, dd, fp.Format, sub, slot,
+                                                bc1 ? PROBE_SKIN512_BC1 : PROBE_SKIN512_BC5, GetTickCount64()});
+                            g_pending_probes_cnt.store(static_cast<uint32_t>(g_probes.size()), std::memory_order_release);
+                            g_total_probes.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
                 else if (need_eyes && is_mip0 && dd.Width == 512 && dd.Height == 512 && dd.MipLevels == 8 && is_bc7_fmt(dd.Format)) {
                     if (fp.Width == 512 && fp.Height == 512 && fp.RowPitch >= 2048u) {
                         const uint64_t src_off = pSrc->PlacedFootprint.Offset +
@@ -695,6 +737,22 @@ void poll_readback_probes_locked()
             if (g_log) g_log("D3D12Tex: *** CAPTURED LUCIA NORMAL VIA GPU READBACK *** res=0x%016llX fmt=%u copyFmt=%u sub=%u",
                              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_normal_res)),
                              static_cast<unsigned>(pr.dd.Format), static_cast<unsigned>(pr.copy_fmt), pr.slice_base);
+        } else if (pr.kind == PROBE_SKIN512_BC1 && g_alb512_sig0 && q0 == g_alb512_sig0 && q1 == g_alb512_sig1) {
+            hold_res(g_albedo512_res, pr.dst_res);
+            g_albedo512_desc = pr.dd;
+            g_albedo512_copy_fmt = pr.copy_fmt;
+            g_albedo512_slice_base = pr.slice_base;
+            g_swap_pending.store(true, std::memory_order_release);
+            if (g_log) g_log("D3D12Tex: *** CAPTURED LUCIA 512x512 ALBEDO *** res=0x%016llX",
+                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_albedo512_res)));
+        } else if (pr.kind == PROBE_SKIN512_BC5 && g_nrm512_sig0 && q0 == g_nrm512_sig0 && q1 == g_nrm512_sig1) {
+            hold_res(g_normal512_res, pr.dst_res);
+            g_normal512_desc = pr.dd;
+            g_normal512_copy_fmt = pr.copy_fmt;
+            g_normal512_slice_base = pr.slice_base;
+            g_swap_pending.store(true, std::memory_order_release);
+            if (g_log) g_log("D3D12Tex: *** CAPTURED LUCIA 512x512 NORMAL *** res=0x%016llX",
+                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_normal512_res)));
         } else if (pr.kind == PROBE_EYE_BC7 && q0 == kEye0Sig0 && q1 == kEye0Sig1) {
             hold_res(g_eyes[0].res, pr.dst_res);
             g_eyes[0].desc = pr.dd; g_eyes[0].copy_fmt = pr.copy_fmt; g_eyes[0].slice_base = pr.slice_base;
@@ -723,7 +781,7 @@ void STDMETHODCALLTYPE detour_ExecuteCommandLists(
 {
     // Zero idle work: a pending swap only wakes us up while we actually hold a target texture.
     const bool has_work = (g_pending_probes_cnt.load(std::memory_order_acquire) > 0) ||
-                          (g_swap_pending.load(std::memory_order_acquire) && (g_albedo_res || g_normal_res)) ||
+                          (g_swap_pending.load(std::memory_order_acquire) && (g_albedo_res || g_normal_res || g_albedo512_res || g_normal512_res)) ||
                           (g_eye_swap_pending.load(std::memory_order_acquire) && (g_eyes[0].res || g_eyes[1].res));
     if (has_work && self && get_queue_desc(self).Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
         std::lock_guard<std::mutex> lock(g_mtx);
@@ -742,6 +800,12 @@ void STDMETHODCALLTYPE detour_ExecuteCommandLists(
                 g_nrm_captured.store(false, std::memory_order_relaxed);
                 if (g_log) g_log("D3D12Tex: normal texture was streamed out by game -> dropped, will re-capture");
             }
+            if (g_albedo512_res && !game_still_owns(g_albedo512_res)) {
+                if (g_log) g_log("D3D12Tex: 512x512 albedo streamed out -> dropped");
+            }
+            if (g_normal512_res && !game_still_owns(g_normal512_res)) {
+                if (g_log) g_log("D3D12Tex: 512x512 normal streamed out -> dropped");
+            }
             for (int e = 0; e < 2; ++e) {
                 if (g_eyes[e].res && !game_still_owns(g_eyes[e].res)) {
                     (e == 0 ? g_eye0_captured : g_eye1_captured).store(false, std::memory_order_relaxed);
@@ -749,12 +813,15 @@ void STDMETHODCALLTYPE detour_ExecuteCommandLists(
                 }
             }
             // Remember the request so it re-applies on the freshly captured texture.
-            if (want_skin && !g_albedo_res && !g_normal_res) g_swap_pending.store(true, std::memory_order_relaxed);
+            if (want_skin && !g_albedo_res && !g_normal_res && !g_albedo512_res && !g_normal512_res)
+                g_swap_pending.store(true, std::memory_order_relaxed);
             if (want_eye && !g_eyes[0].res && !g_eyes[1].res) g_eye_swap_pending.store(true, std::memory_order_relaxed);
             const std::vector<uint8_t>& alb = (g_has_custom_want && g_want_alb.size() == kAlbTotalBytes) ? g_want_alb : g_vanilla_alb;
             const std::vector<uint8_t>& nrm = (g_has_custom_want && g_want_nrm.size() == kNrmTotalBytes) ? g_want_nrm : g_vanilla_nrm;
-            const bool do_alb = want_skin && (g_albedo_res != nullptr && alb.size() == kAlbTotalBytes);
-            const bool do_nrm = want_skin && (g_normal_res != nullptr && nrm.size() == kNrmTotalBytes);
+            const bool do_alb    = want_skin && (g_albedo_res != nullptr && alb.size() == kAlbTotalBytes);
+            const bool do_nrm    = want_skin && (g_normal_res != nullptr && nrm.size() == kNrmTotalBytes);
+            const bool do_alb512 = want_skin && (g_albedo512_res != nullptr && alb.size() == kAlbTotalBytes);
+            const bool do_nrm512 = want_skin && (g_normal512_res != nullptr && nrm.size() == kNrmTotalBytes);
 
             bool do_eye0 = false, do_eye1 = false;
             if (want_eye && g_eye_pack_loaded && (g_eyes[0].res || g_eyes[1].res)) {
@@ -766,7 +833,7 @@ void STDMETHODCALLTYPE detour_ExecuteCommandLists(
                 }
             }
 
-            if ((do_alb || do_nrm || do_eye0 || do_eye1) && ensure_upload_pipeline_locked()) {
+            if ((do_alb || do_nrm || do_alb512 || do_nrm512 || do_eye0 || do_eye1) && ensure_upload_pipeline_locked()) {
                 if (g_up_fence && g_up_fence_val > 0 && g_up_fence->GetCompletedValue() < g_up_fence_val) {
                     if (g_up_event && SUCCEEDED(g_up_fence->SetEventOnCompletion(g_up_fence_val, g_up_event)))
                         WaitForSingleObject(g_up_event, 200);
@@ -777,10 +844,16 @@ void STDMETHODCALLTYPE detour_ExecuteCommandLists(
                     size_t cursor = 0;
                     if (do_alb)
                         record_texture_upload(g_up_list, g_albedo_res, 1024, kSkinMipCount,
-                                              g_albedo_copy_fmt, g_albedo_desc.MipLevels, g_albedo_slice_base, 8, alb, cursor);
+                                              g_albedo_copy_fmt, g_albedo_desc.MipLevels, g_albedo_slice_base, 8, alb, cursor, 0);
                     if (do_nrm)
                         record_texture_upload(g_up_list, g_normal_res, 1024, kSkinMipCount,
-                                              g_normal_copy_fmt, g_normal_desc.MipLevels, g_normal_slice_base, 16, nrm, cursor);
+                                              g_normal_copy_fmt, g_normal_desc.MipLevels, g_normal_slice_base, 16, nrm, cursor, 0);
+                    if (do_alb512)
+                        record_texture_upload(g_up_list, g_albedo512_res, 1024, kSkinMipCount,
+                                              g_albedo512_copy_fmt, g_albedo512_desc.MipLevels, g_albedo512_slice_base, 8, alb, cursor, 1);
+                    if (do_nrm512)
+                        record_texture_upload(g_up_list, g_normal512_res, 1024, kSkinMipCount,
+                                              g_normal512_copy_fmt, g_normal512_desc.MipLevels, g_normal512_slice_base, 16, nrm, cursor, 1);
                     if (do_eye0)
                         record_texture_upload(g_up_list, g_eyes[0].res, 512, kEyeMipCount,
                                               g_eyes[0].copy_fmt, g_eyes[0].desc.MipLevels, g_eyes[0].slice_base, 16,
@@ -814,10 +887,26 @@ void set_vanilla_fallback(const uint8_t* albedo_bc1, size_t albedo_len,
                           const uint8_t* normal_bc5, size_t normal_len)
 {
     std::lock_guard<std::mutex> lock(g_mtx);
-    if (albedo_bc1 && albedo_len == kAlbTotalBytes)
+    if (albedo_bc1 && albedo_len == kAlbTotalBytes) {
         g_vanilla_alb.assign(albedo_bc1, albedo_bc1 + albedo_len);
-    if (normal_bc5 && normal_len == kNrmTotalBytes)
+        // Extract mip-1 (512x512) teeth signature automatically (mip0 = 524288 B, mip1 row pitch = 1024 B)
+        const size_t off = 524288u + size_t(kTeethBy512) * 1024u + kAlbRowByte512;
+        if (off + 16 <= g_vanilla_alb.size()) {
+            std::memcpy(&g_alb512_sig0, g_vanilla_alb.data() + off, 8);
+            std::memcpy(&g_alb512_sig1, g_vanilla_alb.data() + off + 8, 8);
+        }
+    }
+    if (normal_bc5 && normal_len == kNrmTotalBytes) {
         g_vanilla_nrm.assign(normal_bc5, normal_bc5 + normal_len);
+        // Extract mip-1 (512x512) teeth signature automatically (mip0 = 1048576 B, mip1 row pitch = 2048 B)
+        const size_t off = 1048576u + size_t(kTeethBy512) * 2048u + kNrmRowByte512;
+        if (off + 16 <= g_vanilla_nrm.size()) {
+            std::memcpy(&g_nrm512_sig0, g_vanilla_nrm.data() + off, 8);
+            std::memcpy(&g_nrm512_sig1, g_vanilla_nrm.data() + off + 8, 8);
+        }
+    }
+    if (g_alb512_sig0 && g_nrm512_sig0)
+        g_has_512_sigs.store(true, std::memory_order_release);
 }
 
 bool load_eye_pack(const wchar_t* path)

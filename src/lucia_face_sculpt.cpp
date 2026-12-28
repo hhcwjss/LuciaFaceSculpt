@@ -75,6 +75,12 @@ constexpr uint64_t kFmSigL0         = 0x03d6c42600004042ull;
 constexpr uint64_t kLuciaNrm1       = 0x801281ed23f92389ull;
 constexpr uint64_t kLuciaNrm2       = 0x801281edbef24a2bull;
 
+// Female modular teeth/gums/oral-cavity quantized mesh signatures (teethmodular_fr1_000_regular_ws00_full)
+constexpr uint64_t kTeethSigL0      = 0x00E3002600004042ull; // LOD0: 3628 verts
+constexpr uint64_t kTeethNrmL0      = 0x32D4B847B50990DFull;
+constexpr uint64_t kTeethSigL1      = 0x0055302600004042ull; // LOD1: 1359 verts
+constexpr uint64_t kTeethNrmL1      = 0xB5DA04F9B5D9D8C9ull;
+
 constexpr uintptr_t kRvaFill0       = 0x9B1CC0u;
 constexpr uintptr_t kRvaWinA        = 0x9E1DAC0u;
 constexpr uintptr_t kRvaWinSize     = 0x9E1DAC8u;
@@ -108,6 +114,9 @@ enum SliderId {
     SL_CHEEK_O,
     SL_CHEEK_U,
 
+    SL_NOSE_ALL_F,
+    SL_NOSE_ALL_U,
+    SL_NOSE_CURVE,
     SL_NOSE_TIP_S,
     SL_NOSE_W,
     SL_NOSE_L,
@@ -116,6 +125,7 @@ enum SliderId {
     SL_NOSE_BW,
 
     SL_MOUTH_F,
+    SL_PHILTRUM_F,
     SL_LIP_F,
     SL_LIP_UP,
     SL_LIP_LO,
@@ -170,14 +180,18 @@ constexpr SliderDef kSliders[SL_COUNT] = {
     {TAB_CHEEK, "cheek_o",     L"颧骨外扩 / 内收",         L"Cheekbones Out / In",    -0.010f, 0.010f, UNIT_MM},
     {TAB_CHEEK, "cheek_u",     L"颧骨高度",                L"Cheekbone Height",       -0.006f, 0.006f, UNIT_MM},
 
-    {TAB_NOSE,  "nose_tip_s",  L"鼻头大小 (3D 整体缩放)",  L"Nose Tip Size (3D)",     -0.35f,  0.30f, UNIT_PCT},
-    {TAB_NOSE,  "nose_w",      L"鼻翼宽度 (鼻侧缩窄)",     L"Nostril Width",          -0.35f,  0.30f, UNIT_PCT},
-    {TAB_NOSE,  "nose_l",      L"鼻长 / 鼻头前翘",         L"Nose Length",            -0.008f, 0.006f, UNIT_MM},
-    {TAB_NOSE,  "nose_u",      L"鼻尖高度 (上翘 / 下垂)",  L"Nose Tip Height",        -0.006f, 0.006f, UNIT_MM},
-    {TAB_NOSE,  "nose_b",      L"鼻梁 / 山根挺度",         L"Nose Bridge Height",     -0.006f, 0.008f, UNIT_MM},
-    {TAB_NOSE,  "nose_bw",     L"鼻梁粗细",                L"Nose Bridge Width",      -0.30f,  0.30f, UNIT_PCT},
+    {TAB_NOSE,  "nose_all_f",  L"鼻子整体前后 (平顺收放)",     L"Whole Nose Forward/Back", -0.008f,  0.006f, UNIT_MM},
+    {TAB_NOSE,  "nose_all_u",  L"鼻子整体上下 (鼻位高低)",     L"Whole Nose Height",       -0.006f,  0.006f, UNIT_MM},
+    {TAB_NOSE,  "nose_curve",  L"鼻梁弧度 (负微翘/正驼峰)",    L"Nose Bridge Arch",        -0.005f,  0.005f, UNIT_MM},
+    {TAB_NOSE,  "nose_tip_s",  L"鼻头大小 (3D 整体缩放)",      L"Nose Tip Size (3D)",      -0.35f,   0.30f,  UNIT_PCT},
+    {TAB_NOSE,  "nose_w",      L"鼻翼宽度 (鼻侧缩窄)",         L"Nostril Width",           -0.35f,   0.30f,  UNIT_PCT},
+    {TAB_NOSE,  "nose_l",      L"鼻尖前翘 / 缩短 (联动鼻梁)",  L"Nose Tip Length",         -0.008f,  0.006f, UNIT_MM},
+    {TAB_NOSE,  "nose_u",      L"鼻尖高度 (上翘 / 下垂)",      L"Nose Tip Height",         -0.006f,  0.006f, UNIT_MM},
+    {TAB_NOSE,  "nose_b",      L"鼻梁 / 山根挺度",             L"Nose Bridge Height",      -0.006f,  0.008f, UNIT_MM},
+    {TAB_NOSE,  "nose_bw",     L"鼻梁粗细",                    L"Nose Bridge Width",       -0.30f,   0.30f,  UNIT_PCT},
 
-    {TAB_LIPS,  "mouth_f",     L"嘴部前突 / 内收 (收嘴突)", L"Mouth Forward / Back",  -0.010f, 0.008f, UNIT_MM},
+    {TAB_LIPS,  "mouth_f",     L"下面部/口周整体前后 (含牙齿)", L"Lower Face+Teeth Depth", -0.012f, 0.008f, UNIT_MM},
+    {TAB_LIPS,  "philtrum_f",  L"嘴唇凸度微调 (含牙齿同步)",   L"Lip Protrusion (Smooth)",-0.006f, 0.006f, UNIT_MM},
     {TAB_LIPS,  "lip_f",       L"嘴唇整体厚薄",            L"Lip Fullness",           -0.35f,  0.30f, UNIT_PCT},
     {TAB_LIPS,  "lip_up",      L"上唇厚薄",                L"Upper Lip Fullness",     -0.35f,  0.30f, UNIT_PCT},
     {TAB_LIPS,  "lip_lo",      L"下唇厚薄",                L"Lower Lip Fullness",     -0.35f,  0.30f, UNIT_PCT},
@@ -1088,6 +1102,7 @@ NativeHandler g_orig_pad_normal        = nullptr;
 NativeHandler g_orig_pad_value         = nullptr;
 
 std::atomic<uint64_t> g_suppress_game_until_ms{0};
+std::atomic<bool>     g_rs_active{false};
 
 void sanitize_for_game(XINPUT_STATE* st)
 {
@@ -1164,7 +1179,7 @@ void detour_pad_just_released(NativeCallContext* c) { detour_pad_bool(c, g_orig_
 
 void detour_pad_normal(NativeCallContext* c)
 {
-    if (should_block_game_pad()) {
+    if (should_block_game_pad() && !g_rs_active.load(std::memory_order_relaxed)) {
         if (c && c->result) c->result[0] = 0; // 0.0f
         return;
     }
@@ -1173,7 +1188,7 @@ void detour_pad_normal(NativeCallContext* c)
 
 void detour_pad_value(NativeCallContext* c)
 {
-    if (should_block_game_pad()) {
+    if (should_block_game_pad() && !g_rs_active.load(std::memory_order_relaxed)) {
         if (c && c->result) c->result[0] = 127; // neutral axis
         return;
     }
@@ -2109,7 +2124,37 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
         d[2] += vals[SL_CHEEK_U] * zyg;
     }
 
-    // Tab 1: Nose
+    // Tab 1: Nose (Tapered Nose-Only Pyramid Mask — NEVER touches eyes or inner eye corners!)
+    if (vals[SL_NOSE_ALL_F] != 0.f || vals[SL_NOSE_ALL_U] != 0.f) {
+        // Real human nose tapers from nostril base (|X|<=24mm) up to narrow bridge between eyes (|X|<=12.5mm).
+        // Inner eye corners sit at |X|~15.5mm, Z~eyeZ — tapering wx with Z + explicit eye-socket exclusion
+        // guarantees ZERO stretching or movement of the eyes/eyelids!
+        const float z_up = ss(m.tipZ - 0.002f, m.eyeZ - 0.002f, Z);
+        const float x_in  = 0.0140f - 0.0080f * z_up; // 14mm at nostrils -> 6mm at bridge
+        const float x_out = 0.0245f - 0.0115f * z_up; // 24.5mm at nostrils -> 13mm at bridge
+        const float wz = ss(m.subZ - 0.010f, m.subZ + 0.003f, Z) *
+                         (1.f - ss(m.eyeZ - 0.002f, m.eyeZ + 0.012f, Z));
+        const float wx = 1.f - ss(x_in, x_out, ax);
+        const float wy = 1.f - ss(0.028f, 0.048f, ry);
+        // Hard eye-socket guard: strictly 0 on inner eye corners & eyelids (|X|>=13.5mm near eyeZ)
+        const float eye_band = ss(m.eyeZ - 0.018f, m.eyeZ - 0.008f, Z) *
+                               (1.f - ss(m.eyeZ + 0.008f, m.eyeZ + 0.018f, Z));
+        const float eye_guard = 1.f - eye_band * ss(0.0105f, 0.0145f, ax);
+        const float nw_all = wz * wx * wy * eye_guard;
+        d[1] += -vals[SL_NOSE_ALL_F] * nw_all;
+        d[2] +=  vals[SL_NOSE_ALL_U] * nw_all;
+    }
+    if (vals[SL_NOSE_CURVE] != 0.f) {
+        // Smooth C1 cosine bell centered on mid-dorsum (strictly narrow between eyes so eyes NEVER move!)
+        const float midZ = 0.52f * m.tipZ + 0.48f * m.eyeZ;
+        const float hz   = std::max(0.011f, (m.eyeZ - m.tipZ) * 0.50f);
+        const float tz   = std::clamp(std::fabs(Z - midZ) / hz, 0.f, 1.f);
+        const float wz   = 0.5f * (1.f + std::cos(tz * 3.14159265f));
+        const float z_up = ss(m.tipZ, m.eyeZ, Z);
+        const float wx   = 1.f - ss(0.007f - 0.002f * z_up, 0.015f - 0.003f * z_up, ax);
+        const float wy   = 1.f - ss(0.022f, 0.040f, ry);
+        d[1] += -vals[SL_NOSE_CURVE] * wz * wx * wy;
+    }
     if (vals[SL_NOSE_TIP_S] != 0.f) {
         const float cy = m.tipY + 0.017f;
         const float cz = m.tipZ - 0.001f;
@@ -2149,6 +2194,16 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
                             ss(m.subZ - 0.007f, m.subZ, Z) *
                             (1.f - ss(0.026f, 0.044f, ry));
         d[1] += -vals[SL_NOSE_L] * tip_l;
+        if (vals[SL_NOSE_L] < 0.f) {
+            // Smooth lower-mid bridge follow-through when shortening nose tip so it NEVER leaves a dorsal hump!
+            const float midZ = 0.62f * m.tipZ + 0.38f * m.eyeZ;
+            const float hz   = std::max(0.012f, (m.eyeZ - m.tipZ) * 0.55f);
+            const float tz   = std::clamp(std::fabs(Z - midZ) / hz, 0.f, 1.f);
+            const float bf_z = 0.5f * (1.f + std::cos(tz * 3.14159265f));
+            const float bf_x = 1.f - ss(0.009f, 0.026f, ax);
+            const float bf_y = 1.f - ss(0.024f, 0.044f, ry);
+            d[1] += -vals[SL_NOSE_L] * 0.38f * bf_z * bf_x * bf_y * (1.f - tip_l);
+        }
         d[2] += vals[SL_NOSE_U] * tip_u;
     }
     if (vals[SL_NOSE_B] != 0.f || vals[SL_NOSE_BW] != 0.f) {
@@ -2160,13 +2215,28 @@ void eval_sliders(const float vals[SL_COUNT], const float p[3], const Landmarks&
         d[0] += X * vals[SL_NOSE_BW] * bw;
     }
 
-    // Tab 2: Lips
+    // Tab 2: Lips & Uniform Lower-Face / Mouth Retraction (ZERO paranasal/cheek dents!)
     if (vals[SL_MOUTH_F] != 0.f) {
-        const float mw = ss(m.mouthZ - 0.020f, m.mouthZ - 0.008f, Z) *
-                         (1.f - ss(m.subZ - 0.002f, m.subZ + 0.012f, Z)) *
-                         (1.f - ss(0.024f, 0.040f, ax)) *
-                         (1.f - ss(0.025f, 0.050f, ry));
+        // Moves the ENTIRE lower-face block (paranasal / nasolabial / philtrum / lips / chin)
+        // UNIFORMLY as one smooth sheet — NO nose-wing cutout, NO sharp subnasale cliff!
+        // Smoothly feathers above the nose toward under-eye, outward across the cheeks to jaw,
+        // and downward under the chin. Paired with synchronized 3D teeth retraction.
+        const float wz = ss(m.mZ - 0.024f, m.pogZ - 0.002f, Z) *
+                         (1.f - ss(m.tipZ - 0.004f, m.eyeZ - 0.002f, Z));
+        const float wx = 1.f - ss(0.036f, 0.072f, ax);
+        const float wy = 1.f - ss(0.062f, 0.095f, ry);
+        const float mw = wz * wx * wy;
         d[1] += -vals[SL_MOUTH_F] * mw;
+    }
+    if (vals[SL_PHILTRUM_F] != 0.f) {
+        // Smooth vermilion-only lip depth micro-adjustment: stays strictly on the lips
+        // (well below the paranasal/nose-wing zone so it NEVER creates hollows next to the nose!).
+        const float wz = ss(m.mouthZ - 0.016f, m.mouthZ - 0.006f, Z) *
+                         (1.f - ss(m.mouthZ + 0.006f, m.mouthZ + 0.016f, Z));
+        const float wx = 1.f - ss(0.018f, 0.034f, ax);
+        const float wy = 1.f - ss(0.042f, 0.068f, ry);
+        const float pw = wz * wx * wy;
+        d[1] += -vals[SL_PHILTRUM_F] * pw;
     }
     if (vals[SL_LIP_F] != 0.f || vals[SL_LIP_UP] != 0.f || vals[SL_LIP_LO] != 0.f) {
         const float w = ss(m.mouthZ - 0.018f, m.mouthZ - 0.009f, Z) *
@@ -2327,7 +2397,17 @@ int g_active_slot = 1;
 int g_committed_slot = 0;
 bool g_unsaved_changes = false;
 bool g_lang_en = false;
-std::vector<HeadMesh> g_heads;
+struct TeethMesh {
+    uintptr_t at = 0;
+    uint64_t  sig = 0;
+    uint64_t  nrm8 = 0;
+    uint32_t  n = 0;
+    float     orig_base[3]{}; // [0]=X, [1]=Y, [2]=Z in Lucia's head coords
+    float     cur_y = 0.f;
+};
+
+std::vector<HeadMesh>  g_heads;
+std::vector<TeethMesh> g_teeth;
 std::atomic<bool> g_dirty{false};
 std::atomic<bool> g_rescan_req{false};
 std::atomic<uint64_t> g_last_scan_ms{0};
@@ -2722,12 +2802,77 @@ void apply_to_head_locked(HeadMesh& h, const float vals[SL_COUNT])
     }
 }
 
+bool parse_teeth_hdr(uintptr_t at, const uint8_t* b, uint64_t& out_sig, uint32_t& out_n, float out_base[3], uint64_t& out_nrm8)
+{
+    uint64_t sig = 0;
+    std::memcpy(&sig, b, 8);
+    if (sig != kTeethSigL0 && sig != kTeethSigL1) return false;
+    std::memcpy(out_base, b + 0x60, 12);
+    if (!(out_base[1] > -0.16f && out_base[1] < -0.06f && out_base[2] > 0.45f && out_base[2] < 0.60f))
+        return false;
+    uint32_t mn = 0xFFFFFFFFu;
+    for (int s = 1; s < 23; ++s) {
+        uint32_t v = 0;
+        std::memcpy(&v, b + s * 4, 4);
+        const uint32_t off = (v >> 8) * 2;
+        if (v && s * 4 < 0x5C && off > 0x80 && off < mn) mn = off;
+    }
+    if (mn == 0xFFFFFFFFu) return false;
+    out_n = (mn - 0x80) / 8;
+    const uint32_t expect_n = (sig == kTeethSigL0) ? 3628u : 1359u;
+    if (out_n != expect_n) return false;
+    uint32_t v2 = 0;
+    std::memcpy(&v2, b + 8, 4);
+    const uint32_t noff = (v2 >> 8) * 2;
+    out_nrm8 = 0;
+    if (!safe_read(at + noff, &out_nrm8, 8)) return false;
+    const uint64_t expect_nrm = (sig == kTeethSigL0) ? kTeethNrmL0 : kTeethNrmL1;
+    if (out_nrm8 != expect_nrm) return false;
+    out_sig = sig;
+    return true;
+}
+
+bool teeth_still_valid(const TeethMesh& t)
+{
+    if (!t.at) return false;
+    uint8_t hdr[0x80]{};
+    if (!safe_read(t.at, hdr, sizeof(hdr))) return false;
+    uint64_t sig = 0, nrm8 = 0;
+    uint32_t n = 0;
+    float base[3]{};
+    return parse_teeth_hdr(t.at, hdr, sig, n, base, nrm8) && sig == t.sig && n == t.n;
+}
+
+void apply_one_teeth_locked(TeethMesh& t, const float vals[SL_COUNT])
+{
+    if (!teeth_still_valid(t)) {
+        t.at = 0;
+        return;
+    }
+    // Shift entire 3D teeth/gums/oral-cavity mesh along +Y (backward) in lockstep with
+    // SL_MOUTH_F and SL_PHILTRUM_F so teeth NEVER clip through retracted lips!
+    float dy = 0.f;
+    const float mf = vals[SL_MOUTH_F];
+    const float pf = vals[SL_PHILTRUM_F];
+    dy += (mf < 0.f) ? (-mf * 1.05f) : (-mf * 0.85f);
+    dy += (pf < 0.f) ? (-pf * 0.72f) : (-pf * 0.55f);
+    // Clamp to safe anatomical range (-10mm forward .. +22mm back)
+    dy = std::clamp(dy, -0.010f, 0.022f);
+    const float want_y = t.orig_base[1] + dy;
+    if (std::fabs(want_y - t.cur_y) < 1e-6f) return;
+    if (safe_write(t.at + 0x64, &want_y, 4)) {
+        t.cur_y = want_y;
+        gpu_refresh::refresh_range(t.at, 0x80);
+    }
+}
+
 void scan_lucia_heads()
 {
     const HANDLE me = GetCurrentProcess();
     uintptr_t a = 0x10000;
     MEMORY_BASIC_INFORMATION mbi{};
     std::vector<uintptr_t> found_addrs;
+    std::vector<uintptr_t> found_teeth;
 
     while (VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)) == sizeof(mbi) && found_addrs.size() < 16) {
         const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
@@ -2741,27 +2886,73 @@ void scan_lucia_heads()
                 SIZE_T got = 0;
                 if (!ReadProcessMemory(me, reinterpret_cast<const void*>(p), &sig, 8, &got) || got != 8)
                     continue;
-                if (sig != kFmSigL0) continue;
-                uint8_t hdr[0x80]{};
-                if (!safe_read(p, hdr, sizeof(hdr))) continue;
-                uint32_t n = 0;
-                float b[3]{}, st[3]{};
-                uint64_t nrm8 = 0;
-                if (parse_head_hdr(p, hdr, n, b, st, nrm8) && is_lucia_nrm(nrm8))
-                    found_addrs.push_back(p);
+                if (sig == kFmSigL0) {
+                    uint8_t hdr[0x80]{};
+                    if (!safe_read(p, hdr, sizeof(hdr))) continue;
+                    uint32_t n = 0;
+                    float b[3]{}, st[3]{};
+                    uint64_t nrm8 = 0;
+                    if (parse_head_hdr(p, hdr, n, b, st, nrm8) && is_lucia_nrm(nrm8))
+                        found_addrs.push_back(p);
+                } else if ((sig == kTeethSigL0 || sig == kTeethSigL1) && found_teeth.size() < 16) {
+                    uint8_t hdr[0x80]{};
+                    if (!safe_read(p, hdr, sizeof(hdr))) continue;
+                    uint64_t tsig = 0, tnrm = 0;
+                    uint32_t tn = 0;
+                    float tb[3]{};
+                    if (parse_teeth_hdr(p, hdr, tsig, tn, tb, tnrm))
+                        found_teeth.push_back(p);
+                }
             }
         }
         if (end <= a) break;
         a = end;
     }
 
-    bool launch_probe = false;
-    (void)launch_probe;
+    // Fallback: if teeth drawable was allocated on a 4KB (not 64KB) boundary inside the head's GPU heap region,
+    // scan 4KB pages in the +/- 64 MB neighborhood around the first head buffer (takes < 4 ms).
+    if (found_teeth.empty() && !found_addrs.empty()) {
+        const uintptr_t h0 = found_addrs[0];
+        const uintptr_t lo = (h0 > (64u << 20)) ? (h0 - (64u << 20)) : 0x10000;
+        const uintptr_t hi = h0 + (64u << 20);
+        uintptr_t cur = lo;
+        while (cur < hi && VirtualQuery(reinterpret_cast<void*>(cur), &mbi, sizeof(mbi)) == sizeof(mbi) && found_teeth.size() < 16) {
+            const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+            const uintptr_t re = std::min(hi, rb + mbi.RegionSize);
+            const bool ok = mbi.State == MEM_COMMIT &&
+                            !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
+                            (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE));
+            if (ok) {
+                for (uintptr_t p = std::max(lo, (rb + 0xFFF) & ~uintptr_t(0xFFF)); p + 0x80 <= re; p += 0x1000) {
+                    if ((p & 0xFFFF) == 0) continue; // already checked above
+                    uint64_t sig = 0;
+                    SIZE_T got = 0;
+                    if (!ReadProcessMemory(me, reinterpret_cast<const void*>(p), &sig, 8, &got) || got != 8)
+                        continue;
+                    if (sig == kTeethSigL0 || sig == kTeethSigL1) {
+                        uint8_t hdr[0x80]{};
+                        if (!safe_read(p, hdr, sizeof(hdr))) continue;
+                        uint64_t tsig = 0, tnrm = 0;
+                        uint32_t tn = 0;
+                        float tb[3]{};
+                        if (parse_teeth_hdr(p, hdr, tsig, tn, tb, tnrm))
+                            found_teeth.push_back(p);
+                    }
+                }
+            }
+            if (re <= cur) break;
+            cur = re;
+        }
+    }
+
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
             return !head_still_valid(h);
         }), g_heads.end());
+        g_teeth.erase(std::remove_if(g_teeth.begin(), g_teeth.end(), [](const TeethMesh& t) {
+            return !teeth_still_valid(t);
+        }), g_teeth.end());
 
         for (uintptr_t addr : found_addrs) {
             bool exists = false;
@@ -2790,8 +2981,27 @@ void scan_lucia_heads()
             bind_custom_morphs_to_head(h);
             if (any_nonzero(g_vals))
                 apply_to_head_locked(h, g_vals);
-        if (h.at != 0)
-            g_heads.push_back(std::move(h));
+            if (h.at != 0)
+                g_heads.push_back(std::move(h));
+        }
+
+        for (uintptr_t addr : found_teeth) {
+            bool exists = false;
+            for (const auto& t : g_teeth) {
+                if (t.at == addr) { exists = true; break; }
+            }
+            if (exists) continue;
+            uint8_t hdr[0x80]{};
+            if (!safe_read(addr, hdr, sizeof(hdr))) continue;
+            TeethMesh t{};
+            t.at = addr;
+            if (!parse_teeth_hdr(addr, hdr, t.sig, t.n, t.orig_base, t.nrm8)) continue;
+            t.cur_y = t.orig_base[1];
+            logf("Found Lucia teeth mesh (LOD%d) at 0x%016llX (%u verts, baseY=%.4f)",
+                 (t.sig == kTeethSigL0) ? 0 : 1, static_cast<unsigned long long>(t.at), t.n, t.orig_base[1]);
+            apply_one_teeth_locked(t, g_vals);
+            if (t.at != 0)
+                g_teeth.push_back(std::move(t));
         }
     }
     g_last_scan_ms.store(GetTickCount64(), std::memory_order_relaxed);
@@ -2805,6 +3015,11 @@ void apply_all_heads()
     g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
         return h.at == 0;
     }), g_heads.end());
+    for (auto& t : g_teeth)
+        apply_one_teeth_locked(t, g_vals);
+    g_teeth.erase(std::remove_if(g_teeth.begin(), g_teeth.end(), [](const TeethMesh& t) {
+        return t.at == 0;
+    }), g_teeth.end());
 }
 
 // ---- Custom Modern Dark UI with Full 2D Grid Gamepad Navigation --------------------------------
@@ -3134,28 +3349,36 @@ void rebuild_layout()
     }
     g_grid.push_back({-1, tab_acts});
 
-    // Rows 2..2+N-1: Sliders inside card (y = 128 .. 436)
-    int y = 128;
+    // Rows 2..2+N-1: Sliders inside card (y = 118 .. 444, adaptive pitch for 7 / 8 / 9-row tabs)
+    int tab_rows = (g_cur_tab == TAB_CHEEK) ? 1 : 0;
+    for (int id = 0; id < SL_COUNT; ++id) {
+        if (kSliders[id].tab == g_cur_tab && id != SL_CUSTOM_FACE_SEL) ++tab_rows;
+    }
+    const int row_h    = (tab_rows >= 9) ? 34 : (tab_rows >= 8) ? 37 : 42;
+    const int row_step = (tab_rows >= 9) ? 36 : (tab_rows >= 8) ? 39 : 44;
+    const int trk_pad  = (tab_rows >= 9) ? 7  : (tab_rows >= 8) ? 8  : 10;
+    const int btn_pad  = (tab_rows >= 9) ? 4  : (tab_rows >= 8) ? 5  : 7;
+    int y = (tab_rows >= 9) ? 119 : (tab_rows >= 8) ? 122 : 128;
     if (g_cur_tab == TAB_CHEEK) {
         g_dd_btn_rc = {256, y + 3, kWinW - 36, y + 39};
         g_buttons.push_back({g_dd_btn_rc, ACT_FACE_DROPDOWN, L"", false, false});
         g_grid.push_back({-1, {ACT_FACE_DROPDOWN}});
-        y += 44;
+        y += row_step;
     }
     for (int id = 0; id < SL_COUNT; ++id) {
         if (kSliders[id].tab != g_cur_tab) continue;
         if (id == SL_CUSTOM_FACE_SEL) continue;
         UiSliderRow r{};
         r.slider_id = id;
-        r.row_rc   = {28,  y,      kWinW - 28, y + 42};
-        r.val_rc   = {256, y,      330,        y + 42};
-        r.track_rc = {342, y + 10, 550,        y + 32};
-        r.minus_rc = {562, y + 7,  590,        y + 35};
-        r.plus_rc  = {596, y + 7,  624,        y + 35};
+        r.row_rc   = {28,  y,            kWinW - 28, y + row_h};
+        r.val_rc   = {256, y,            330,        y + row_h};
+        r.track_rc = {342, y + trk_pad,  550,        y + row_h - trk_pad};
+        r.minus_rc = {562, y + btn_pad,  590,        y + row_h - btn_pad};
+        r.plus_rc  = {596, y + btn_pad,  624,        y + row_h - btn_pad};
         const int idx = static_cast<int>(g_rows.size());
         g_rows.push_back(r);
         g_grid.push_back({idx, {}});
-        y += 44;
+        y += row_step;
     }
 
     // Row 1 (right below sliders): Save & Lock (first/left, prominent) + Slot 1 / 2 / 3 (right) (y = 460..500)
@@ -3222,7 +3445,7 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     SelectObject(hdc, g_f_title);
     SetTextColor(hdc, kColText);
     RECT title_rc{34, 10, kWinW - 242, 42};
-    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.3", L"Lucia 3D Face Sculptor  v1.3"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.3.1", L"Lucia 3D Face Sculptor  v1.3.1"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     fill_round_rect(hdc, {20, 114, kWinW - 20, 448}, 12, kColCard, kColBorder, 1);
 
@@ -3956,6 +4179,8 @@ DWORD WINAPI ui_thread(LPVOID param)
 
         XINPUT_STATE st{};
         if (read_raw_xinput(&st) == ERROR_SUCCESS) {
+            const bool rs_moved = (std::abs(st.Gamepad.sThumbRX) > 4000) || (std::abs(st.Gamepad.sThumbRY) > 4000);
+            g_rs_active.store(rs_moved, std::memory_order_relaxed);
             const WORD w = st.Gamepad.wButtons;
             const WORD rising  = static_cast<WORD>(w & ~prev_w);
             const WORD falling = static_cast<WORD>(prev_w & ~w);
@@ -4092,7 +4317,7 @@ DWORD WINAPI worker_thread(LPVOID param)
 {
     HMODULE self = reinterpret_cast<HMODULE>(param);
     init_paths(self);
-    logf("LuciaFaceSculpt v1.3 all-in-one DLL started (3D face sculpt + live skin/eyes/12-brows + integrated MirrorUnlock)");
+    logf("LuciaFaceSculpt v1.3.1 all-in-one DLL started (3D face sculpt + live skin/eyes/12-brows + synced teeth + MirrorUnlock)");
 
     load_initial_ini();
     install_xinput_hooks();

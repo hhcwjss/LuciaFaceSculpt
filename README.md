@@ -14,10 +14,10 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
 
 ## ✨ Features
 
-- **37 Real-Time 3D Sculpting & Appearance Controls (6 Categories)**
+- **41 Real-Time 3D Sculpting & Appearance Controls (6 Categories)**
   - **Cheeks**: **Custom Face Dropdown (`*.face`, single-file 3D morph + 2K skin live GPU hot-swap)**, Morph Blend (`0% ~ 120%`), Cheek Fullness, Nasolabial Fill, Apple Cheeks, Cheekbones Out/In, Cheekbone Height
-  - **Nose**: **3D Spherical Nose Tip Size**, Nostril Width, Nose Length, Nose Tip Height (carries full nostril cavity cleanly with zero inner-wall shadow), Nose Bridge Height, Nose Bridge Width
-  - **Lips**: Mouth Forward/Back, Lip Fullness, Upper Lip, Lower Lip (proportional scaling prevents lip wrinkling), Mouth Width (curved-surface glide prevents cheek hollowing), **Targeted Mouth-Corner Slit** (soften/shorten or extend cleanly without distorting central lips), Mouth Corner Smile
+  - **Nose**: **Whole Nose Forward/Back & Height** (tapered eye-safe mask), **Nose Bridge Arch**, **3D Spherical Nose Tip Size**, Nostril Width, Nose Tip Length (smooth bridge follow-through), Nose Tip Height, Nose Bridge Height, Nose Bridge Width
+  - **Lips**: **Unified Lower-Face / Mouth Retraction (with synchronized 3D teeth mesh shift — zero teeth clipping & zero paranasal dents)**, **Lip Protrusion (Smooth)**, Lip Fullness, Upper Lip, Lower Lip, Mouth Width, **Targeted Mouth-Corner Slit**, Mouth Corner Smile
   - **Jaw & Chin**: Face Slim/Wide, Jaw Width, Jaw Size, Jaw Length, Chin Forward/Back, Chin Width, Chin Height
   - **Brow & Eye**: Forehead Fullness, Brow Ridge Depth, Brow Height, Outer Eye Tilt (eyeball-safe), Temple Fullness
   - **Skin / Eyes / Brows**:
