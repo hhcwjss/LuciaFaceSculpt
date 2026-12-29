@@ -27,6 +27,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -71,9 +72,15 @@ struct NativeCallContext {
 };
 using NativeHandler = void (*)(NativeCallContext*);
 
-constexpr uint64_t kFmSigL0         = 0x03d6c42600004042ull;
+constexpr uint64_t kFmSigL0         = 0x03d6c42600004042ull; // LOD0: 8983 verts
 constexpr uint64_t kLuciaNrm1       = 0x801281ed23f92389ull;
 constexpr uint64_t kLuciaNrm2       = 0x801281edbef24a2bull;
+constexpr uint64_t kFmSigL1         = 0x0143C82600004042ull; // LOD1: 2958 verts (medium/far 3rd-person!)
+constexpr uint64_t kLuciaNrmL1      = 0x800215FF801281EDull;
+constexpr uint64_t kFmSigL2         = 0x00B8002600004042ull; // LOD2: 1680 verts (far distance)
+constexpr uint64_t kLuciaNrmL2      = 0x800215FF823275C9ull;
+constexpr uint64_t kFmSigL3         = 0x0041C42600004042ull; // LOD3: 599 verts (+lo.zdd very far distance)
+constexpr uint64_t kLuciaNrmL3      = 0x800215FF81233DB9ull;
 
 // Female modular teeth/gums/oral-cavity quantized mesh signatures (teethmodular_fr1_000_regular_ws00_full)
 constexpr uint64_t kTeethSigL0      = 0x00E3002600004042ull; // LOD0: 3628 verts
@@ -1011,6 +1018,7 @@ std::atomic<bool> g_panel_open{false};
 uint64_t g_last_skin_apply_ms = 0;
 uint64_t g_last_skin_tick_ms = 0;
 uintptr_t g_last_synced_player_app = 0;
+uintptr_t g_last_head_ped_app = 0;
 
 void detour_frame_count(NativeCallContext* c)
 {
@@ -1066,10 +1074,10 @@ void detour_frame_count(NativeCallContext* c)
                 const bool has_our = (g_skb_mel || g_skb_warm) ? sk_ped_has_our_skin(ent) : false;
                 const uintptr_t prev_app = g_last_synced_player_app;
                 const bool app_changed = (app != prev_app);
-                if (app_changed) {
-                    g_last_synced_player_app = app;
-                    if (prev_app != 0)
-                        g_ped_reloaded.store(true, std::memory_order_relaxed);
+                if (app_changed) g_last_synced_player_app = app;
+                if (app != g_last_head_ped_app) {
+                    g_last_head_ped_app = app;
+                    g_ped_reloaded.store(true, std::memory_order_relaxed);
                 }
                 if ((want_skin && (app_changed || !has_our)) || (!want_skin && has_our)) {
                     if (want_skin && !sk_ensure_registered()) {
@@ -1772,6 +1780,9 @@ void load_all_custom_face_morphs()
                 WideCharToMultiByte(CP_UTF8, 0, m.name.c_str(), -1, nm_utf8, sizeof(nm_utf8), nullptr, nullptr);
                 logf("Preloaded custom face #%zu: '%s' (%u verts, skin alb=%zu nrm=%zu)",
                      g_custom_morphs.size() + 1, nm_utf8, m.count, m.albedo_bc1.size(), m.normal_bc5.size());
+                d3d12_tex_swap::register_skin_signatures(
+                    m.albedo_bc1.empty() ? nullptr : m.albedo_bc1.data(), m.albedo_bc1.size(),
+                    m.normal_bc5.empty() ? nullptr : m.normal_bc5.data(), m.normal_bc5.size());
                 g_custom_morphs.push_back(std::move(m));
             }
         } while (FindNextFileW(hf, &fd) && g_custom_morphs.size() < 32);
@@ -1921,11 +1932,16 @@ uint64_t fm_encode(const HeadMesh& h, double x, double y, double z)
                   q(x, h.base[2], h.step[2], 65535.0));
 }
 
+inline bool is_lucia_head_sig(uint64_t sig)
+{
+    return sig == kFmSigL0 || sig == kFmSigL1 || sig == kFmSigL2 || sig == kFmSigL3;
+}
+
 bool parse_head_hdr(uintptr_t at, const uint8_t* b, uint32_t& out_n, float out_base[3], float out_step[3], uint64_t& out_nrm8)
 {
     uint64_t sig = 0;
     std::memcpy(&sig, b, 8);
-    if (sig != kFmSigL0) return false;
+    if (!is_lucia_head_sig(sig)) return false;
     std::memcpy(out_base, b + 0x60, 12);
     std::memcpy(out_step, b + 0x70, 12);
     uint32_t mn = 0xFFFFFFFFu;
@@ -1937,7 +1953,7 @@ bool parse_head_hdr(uintptr_t at, const uint8_t* b, uint32_t& out_n, float out_b
     }
     if (mn == 0xFFFFFFFFu) return false;
     out_n = (mn - 0x80) / 8;
-    if (out_n < 1000 || out_n > 200000) return false;
+    if (out_n < 400 || out_n > 200000) return false;
     uint32_t v2 = 0;
     std::memcpy(&v2, b + 8, 4);
     const uint32_t noff = (v2 >> 8) * 2;
@@ -1947,7 +1963,8 @@ bool parse_head_hdr(uintptr_t at, const uint8_t* b, uint32_t& out_n, float out_b
 
 bool is_lucia_nrm(uint64_t nrm8)
 {
-    return nrm8 == kLuciaNrm1 || nrm8 == kLuciaNrm2;
+    return nrm8 == kLuciaNrm1 || nrm8 == kLuciaNrm2 ||
+           nrm8 == kLuciaNrmL1 || nrm8 == kLuciaNrmL2 || nrm8 == kLuciaNrmL3;
 }
 
 bool head_still_valid(const HeadMesh& h)
@@ -1973,7 +1990,7 @@ bool head_holds(const HeadMesh& h, const std::vector<uint64_t>& words)
 bool compute_landmarks(HeadMesh& h)
 {
     h.lm = Landmarks{};
-    if (h.n < 1000 || h.P.size() != size_t(h.n) * 3) return false;
+    if (h.n < 400 || h.P.size() != size_t(h.n) * 3) return false;
     uint32_t t = 0;
     for (uint32_t i = 1; i < h.n; ++i)
         if (h.P[3 * i + 1] < h.P[3 * t + 1]) t = i;
@@ -2408,6 +2425,18 @@ struct TeethMesh {
 
 std::vector<HeadMesh>  g_heads;
 std::vector<TeethMesh> g_teeth;
+
+// Permanent per-LOD first-capture vanilla baselines (LOD0=8983, LOD1=2958, LOD2=1680)!
+// Prevents double/triple-application when vodka-continued / RAGE copies or relocates
+// an ALREADY-MODIFIED vertex buffer to a new GPU address (e.g., after sleeping or character swap).
+struct VanillaHeadBaseline {
+    uint32_t n = 0;
+    float base[3]{};
+    float step[3]{};
+    std::vector<uint64_t> orig;
+    std::vector<double>   P;
+};
+std::vector<VanillaHeadBaseline> g_vanilla_heads;
 std::atomic<bool> g_dirty{false};
 std::atomic<bool> g_rescan_req{false};
 std::atomic<uint64_t> g_last_scan_ms{0};
@@ -2709,6 +2738,29 @@ void load_hotkeys_from_ini()
     logf("Hotkeys loaded: ToggleKey=%s ToggleGamepad=%s", kb_u8, gp_u8);
 }
 
+// ---- Live Studio State & Initialization ---------------------------------------------------------
+
+HWND g_hwnd = nullptr;
+std::atomic<bool> g_static_baked_mode{false};
+std::atomic<bool> g_live_edit_active{true};
+
+void activate_live_edit_mode(bool need_head = true, bool need_tex = true)
+{
+    const bool was_live = g_live_edit_active.exchange(true, std::memory_order_acq_rel);
+    if (need_tex) d3d12_tex_swap::set_passive_capture_only(false);
+    if (!was_live) {
+        logf("Entering Live Edit mode (head=%d tex=%d)", need_head ? 1 : 0, need_tex ? 1 : 0);
+        if (need_head) g_rescan_req.store(true, std::memory_order_relaxed);
+    }
+    if (need_head) {
+        g_dirty.store(true, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        if (g_heads.empty()) g_rescan_req.store(true, std::memory_order_relaxed);
+    }
+}
+
+void set_toast(const wchar_t* msg, bool warn);
+
 void load_initial_ini()
 {
     load_all_custom_face_morphs();
@@ -2725,6 +2777,11 @@ void load_initial_ini()
         g_committed_slot = 0;
     }
     g_unsaved_changes = false;
+
+    g_static_baked_mode.store(false, std::memory_order_relaxed);
+    g_live_edit_active.store(true, std::memory_order_release);
+    d3d12_tex_swap::set_passive_capture_only(false);
+    logf("Instant Zero-Bake Channel active for Slot %d (0ms all-LOD 1024/512/256/128 + event-driven 3D head)", slot);
 }
 
 bool any_nonzero(const float v[SL_COUNT])
@@ -2737,8 +2794,12 @@ bool any_nonzero(const float v[SL_COUNT])
 void apply_to_head_locked(HeadMesh& h, const float vals[SL_COUNT])
 {
     if (!h.lm.valid) return;
-    const std::vector<uint64_t>& expected = h.applied ? h.cur : h.orig;
-    if (!head_holds(h, expected)) { h.at = 0; return; }
+    if (h.applied) {
+        if (!head_holds(h, h.cur)) { h.at = 0; return; }
+    } else if (!head_still_valid(h)) {
+        h.at = 0;
+        return;
+    }
     std::vector<uint64_t> next(h.n);
     if (!any_nonzero(vals)) {
         next = h.orig;
@@ -2874,7 +2935,7 @@ void scan_lucia_heads()
     std::vector<uintptr_t> found_addrs;
     std::vector<uintptr_t> found_teeth;
 
-    while (VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)) == sizeof(mbi) && found_addrs.size() < 16) {
+    while (VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)) == sizeof(mbi) && found_addrs.size() < 32) {
         const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
         const uintptr_t end = base + mbi.RegionSize;
         const bool ok = mbi.State == MEM_COMMIT &&
@@ -2886,7 +2947,7 @@ void scan_lucia_heads()
                 SIZE_T got = 0;
                 if (!ReadProcessMemory(me, reinterpret_cast<const void*>(p), &sig, 8, &got) || got != 8)
                     continue;
-                if (sig == kFmSigL0) {
+                if (is_lucia_head_sig(sig)) {
                     uint8_t hdr[0x80]{};
                     if (!safe_read(p, hdr, sizeof(hdr))) continue;
                     uint32_t n = 0;
@@ -2909,34 +2970,84 @@ void scan_lucia_heads()
         a = end;
     }
 
-    // Fallback: if teeth drawable was allocated on a 4KB (not 64KB) boundary inside the head's GPU heap region,
-    // scan 4KB pages in the +/- 64 MB neighborhood around the first head buffer (takes < 4 ms).
-    if (found_teeth.empty() && !found_addrs.empty()) {
+    // Direct 16-byte scan right after every found LOD1 buffer (512 KB window, < 0.2 ms):
+    // In player_story000_00_head_fr1_lat_000_m.zdd, LOD2 (1680 verts) lives right after LOD1 at +0x4B230 (non-64KB aligned!).
+    {
+        std::vector<uintptr_t> extra_lod2;
+        std::vector<uint8_t> win(512u * 1024u);
+        for (uintptr_t addr : found_addrs) {
+            uint64_t sig0 = 0;
+            if (!safe_read(addr, &sig0, 8) || sig0 != kFmSigL1) continue;
+            SIZE_T got = 0;
+            if (!ReadProcessMemory(me, reinterpret_cast<LPCVOID>(addr + 0x1000), win.data(), win.size(), &got) || got < 0x100)
+                continue;
+            for (size_t off = 0; off + 0x80 <= got; off += 16) {
+                uint64_t q = 0;
+                std::memcpy(&q, win.data() + off, 8);
+                if (q != kFmSigL2) continue;
+                const uintptr_t p = addr + 0x1000 + off;
+                uint32_t n = 0; float b[3]{}, st[3]{}; uint64_t nrm8 = 0;
+                if (parse_head_hdr(p, win.data() + off, n, b, st, nrm8) && is_lucia_nrm(nrm8)) {
+                    if (std::find(found_addrs.begin(), found_addrs.end(), p) == found_addrs.end())
+                        extra_lod2.push_back(p);
+                }
+            }
+        }
+        for (uintptr_t p : extra_lod2) found_addrs.push_back(p);
+    }
+
+    // Fast 16-byte stride chunk scan in +/- 128 MB around the first head buffer (takes ~15 ms)
+    // whenever LOD2, LOD3 (+lo.zdd, often non-4KB aligned e.g. +0x930!), or teeth are still missing!
+    bool has_lod2 = false, has_lod3 = false;
+    for (uintptr_t addr : found_addrs) {
+        uint64_t s = 0;
+        if (safe_read(addr, &s, 8)) {
+            if (s == kFmSigL2) has_lod2 = true;
+            if (s == kFmSigL3) has_lod3 = true;
+        }
+    }
+    if ((found_teeth.empty() || !has_lod2 || !has_lod3) && !found_addrs.empty()) {
         const uintptr_t h0 = found_addrs[0];
-        const uintptr_t lo = (h0 > (64u << 20)) ? (h0 - (64u << 20)) : 0x10000;
-        const uintptr_t hi = h0 + (64u << 20);
+        const uintptr_t lo = (h0 > (128u << 20)) ? (h0 - (128u << 20)) : 0x10000;
+        const uintptr_t hi = h0 + (128u << 20);
+        constexpr size_t kScanChunk = 4u * 1024u * 1024u;
+        std::vector<uint8_t> chunk(kScanChunk + 0x80);
         uintptr_t cur = lo;
-        while (cur < hi && VirtualQuery(reinterpret_cast<void*>(cur), &mbi, sizeof(mbi)) == sizeof(mbi) && found_teeth.size() < 16) {
+        while (cur < hi && VirtualQuery(reinterpret_cast<void*>(cur), &mbi, sizeof(mbi)) == sizeof(mbi) && found_addrs.size() < 32) {
             const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
             const uintptr_t re = std::min(hi, rb + mbi.RegionSize);
             const bool ok = mbi.State == MEM_COMMIT &&
                             !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
                             (mbi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE));
             if (ok) {
-                for (uintptr_t p = std::max(lo, (rb + 0xFFF) & ~uintptr_t(0xFFF)); p + 0x80 <= re; p += 0x1000) {
-                    if ((p & 0xFFFF) == 0) continue; // already checked above
-                    uint64_t sig = 0;
+                const uintptr_t rstart = std::max(lo, rb);
+                for (uintptr_t pos = rstart; pos + 0x80 <= re && found_addrs.size() < 32; pos += kScanChunk) {
+                    const size_t want = std::min<size_t>(kScanChunk + 0x80, static_cast<size_t>(re - pos));
                     SIZE_T got = 0;
-                    if (!ReadProcessMemory(me, reinterpret_cast<const void*>(p), &sig, 8, &got) || got != 8)
+                    if (!ReadProcessMemory(me, reinterpret_cast<LPCVOID>(pos), chunk.data(), want, &got) || got < 0x80)
                         continue;
-                    if (sig == kTeethSigL0 || sig == kTeethSigL1) {
-                        uint8_t hdr[0x80]{};
-                        if (!safe_read(p, hdr, sizeof(hdr))) continue;
-                        uint64_t tsig = 0, tnrm = 0;
-                        uint32_t tn = 0;
-                        float tb[3]{};
-                        if (parse_teeth_hdr(p, hdr, tsig, tn, tb, tnrm))
-                            found_teeth.push_back(p);
+                    const size_t lim = std::min<size_t>(got - 0x80, kScanChunk);
+                    for (size_t off = 0; off <= lim; off += 16) {
+                        uint64_t sig = 0;
+                        std::memcpy(&sig, chunk.data() + off, 8);
+                        if (sig == kFmSigL2 || sig == kFmSigL3) {
+                            const uintptr_t p = pos + off;
+                            uint32_t n = 0; float b[3]{}, st[3]{}; uint64_t nrm8 = 0;
+                            if (parse_head_hdr(p, chunk.data() + off, n, b, st, nrm8) && is_lucia_nrm(nrm8)) {
+                                if (std::find(found_addrs.begin(), found_addrs.end(), p) == found_addrs.end()) {
+                                    found_addrs.push_back(p);
+                                    if (sig == kFmSigL2) has_lod2 = true;
+                                    if (sig == kFmSigL3) has_lod3 = true;
+                                }
+                            }
+                        } else if ((sig == kTeethSigL0 || sig == kTeethSigL1) && found_teeth.size() < 16) {
+                            const uintptr_t p = pos + off;
+                            uint64_t tsig = 0, tnrm = 0; uint32_t tn = 0; float tb[3]{};
+                            if (parse_teeth_hdr(p, chunk.data() + off, tsig, tn, tb, tnrm)) {
+                                if (std::find(found_teeth.begin(), found_teeth.end(), p) == found_teeth.end())
+                                    found_teeth.push_back(p);
+                            }
+                        }
                     }
                 }
             }
@@ -2968,16 +3079,70 @@ void scan_lucia_heads()
             if (!parse_head_hdr(addr, hdr, h.n, h.base, h.step, nrm8)) continue;
             h.orig.resize(h.n);
             if (!safe_read(addr + 0x80, h.orig.data(), size_t(h.n) * 8)) continue;
-            h.P.resize(size_t(h.n) * 3);
-            for (uint32_t i = 0; i < h.n; ++i) {
-                uint32_t va, vb, vc;
-                fm_dec(h.orig[i], va, vb, vc);
-                h.P[3 * i + 0] = double(h.base[2]) + double(h.step[2]) * vc;
-                h.P[3 * i + 1] = double(h.base[1]) + double(h.step[1]) * vb;
-                h.P[3 * i + 2] = double(h.base[0]) + double(h.step[0]) * va;
+            // Use the permanent per-LOD first-capture vanilla baseline whenever available so relocated/copied
+            // GPU vertex buffers (which already contain our previous edits) NEVER get double-applied!
+            const VanillaHeadBaseline* match_vb = nullptr;
+            for (const auto& vb : g_vanilla_heads) {
+                if (vb.n == h.n &&
+                    std::fabs(h.base[0] - vb.base[0]) < 5e-3f &&
+                    std::fabs(h.base[1] - vb.base[1]) < 5e-3f &&
+                    std::fabs(h.base[2] - vb.base[2]) < 5e-3f &&
+                    std::fabs(h.step[0] - vb.step[0]) < 5e-7f &&
+                    std::fabs(h.step[1] - vb.step[1]) < 5e-7f &&
+                    std::fabs(h.step[2] - vb.step[2]) < 5e-7f) {
+                    // Sanity check: verify vertex order & coordinates match within 30mm so we NEVER scramble a mesh!
+                    double max_d = 0.0;
+                    const uint32_t probes[4] = {0u, h.n / 4u, h.n / 2u, (h.n * 3u) / 4u};
+                    for (uint32_t idx : probes) {
+                        uint32_t va, vb2, vc;
+                        fm_dec(h.orig[idx], va, vb2, vc);
+                        const double hx = double(h.base[2]) + double(h.step[2]) * vc;
+                        const double hy = double(h.base[1]) + double(h.step[1]) * vb2;
+                        const double hz = double(h.base[0]) + double(h.step[0]) * va;
+                        const double dx = hx - vb.P[3 * idx + 0];
+                        const double dy = hy - vb.P[3 * idx + 1];
+                        const double dz = hz - vb.P[3 * idx + 2];
+                        const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        if (d > max_d) max_d = d;
+                    }
+                    if (max_d < 0.030) {
+                        match_vb = &vb;
+                        break;
+                    } else {
+                        logf("WARNING: baseline mismatch for n=%u (max_d=%.1fmm) -> skipped!",
+                             h.n, max_d * 1000.0);
+                    }
+                }
+            }
+            if (match_vb) {
+                // Use true vanilla 3D positions (meters) and re-encode h.orig with THIS buffer's own h.base/h.step!
+                // Prevents both double-application on top of baked static heads AND base/step quantization mismatch.
+                h.P = match_vb->P;
+                h.orig.resize(h.n);
+                for (uint32_t i = 0; i < h.n; ++i)
+                    h.orig[i] = fm_encode(h, h.P[3 * i + 0], h.P[3 * i + 1], h.P[3 * i + 2]);
+            } else {
+                h.P.resize(size_t(h.n) * 3);
+                for (uint32_t i = 0; i < h.n; ++i) {
+                    uint32_t va, vb, vc;
+                    fm_dec(h.orig[i], va, vb, vc);
+                    h.P[3 * i + 0] = double(h.base[2]) + double(h.step[2]) * vc;
+                    h.P[3 * i + 1] = double(h.base[1]) + double(h.step[1]) * vb;
+                    h.P[3 * i + 2] = double(h.base[0]) + double(h.step[0]) * va;
+                }
+                VanillaHeadBaseline nv{};
+                nv.n = h.n;
+                std::memcpy(nv.base, h.base, sizeof(h.base));
+                std::memcpy(nv.step, h.step, sizeof(h.step));
+                nv.orig = h.orig;
+                nv.P    = h.P;
+                g_vanilla_heads.push_back(std::move(nv));
             }
             if (!compute_landmarks(h)) continue;
-            logf("Found Lucia LOD0 head at 0x%016llX (%u verts)", static_cast<unsigned long long>(h.at), h.n);
+            const int lod_id = (h.n == 8983) ? 0 : (h.n == 2958 ? 1 : (h.n == 1680 ? 2 : 3));
+            logf("Found Lucia LOD%d head at 0x%016llX (%u verts%s, tipY=%.5f tipZ=%.5f)",
+                 lod_id, static_cast<unsigned long long>(h.at), h.n,
+                 match_vb ? ", baseline-locked" : ", baseline-captured", h.lm.tipY, h.lm.tipZ);
             bind_custom_morphs_to_head(h);
             if (any_nonzero(g_vals))
                 apply_to_head_locked(h, g_vals);
@@ -2997,8 +3162,11 @@ void scan_lucia_heads()
             t.at = addr;
             if (!parse_teeth_hdr(addr, hdr, t.sig, t.n, t.orig_base, t.nrm8)) continue;
             t.cur_y = t.orig_base[1];
-            logf("Found Lucia teeth mesh (LOD%d) at 0x%016llX (%u verts, baseY=%.4f)",
-                 (t.sig == kTeethSigL0) ? 0 : 1, static_cast<unsigned long long>(t.at), t.n, t.orig_base[1]);
+            // Always anchor teeth baseY to the exact true vanilla .zdd value so copied/relocated
+            // buffers NEVER double-shift!
+            t.orig_base[1] = (t.sig == kTeethSigL0) ? -0.10964101f : -0.10921101f;
+            logf("Found Lucia teeth mesh (LOD%d) at 0x%016llX (%u verts, curY=%.4f origY=%.4f)",
+                 (t.sig == kTeethSigL0) ? 0 : 1, static_cast<unsigned long long>(t.at), t.n, t.cur_y, t.orig_base[1]);
             apply_one_teeth_locked(t, g_vals);
             if (t.at != 0)
                 g_teeth.push_back(std::move(t));
@@ -3083,7 +3251,7 @@ struct FocusGridRow {
     std::vector<int> actions;    // button actions when slider_row_idx < 0
 };
 
-HWND g_hwnd = nullptr;
+// g_hwnd declared earlier above start_background_bake()
 HFONT g_f_title = nullptr;
 HFONT g_f_sub   = nullptr;
 HFONT g_f_btn   = nullptr;
@@ -3138,6 +3306,8 @@ void dd_select_item(int idx)
     }
     g_dd_open = false;
     g_unsaved_changes = true;
+    activate_live_edit_mode(true, true);
+    g_rescan_req.store(true, std::memory_order_relaxed);
     g_dirty.store(true, std::memory_order_relaxed);
     sync_custom_face_skin_for_sel(idx);
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -3268,8 +3438,13 @@ void step_slider(int row_idx, int dir)
             g_vals[SL_CUSTOM_MORPH] = 1.0f;
     }
     g_unsaved_changes = true;
-    if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
-    else g_dirty.store(true, std::memory_order_relaxed);
+    if (id < SL_SKIN_TONE) {
+        activate_live_edit_mode(true, false);
+        g_dirty.store(true, std::memory_order_relaxed);
+    } else {
+        if (id == SL_EYE_HUE || id == SL_EYE_LIGHT) activate_live_edit_mode(false, true);
+        sync_appearance_targets_from_vals();
+    }
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -3381,9 +3556,9 @@ void rebuild_layout()
         y += row_step;
     }
 
-    // Row 1 (right below sliders): Save & Lock (first/left, prominent) + Slot 1 / 2 / 3 (right) (y = 460..500)
+    // Row 1 (right below sliders): Save (first/left, prominent) + Slot 1 / 2 / 3 (right) (y = 460..500)
     const int sy = 460, sh = 40;
-    g_buttons.push_back({{20, sy, 286, sy + sh}, ACT_SAVE, tr(L"保存并永久锁死当前方案", L"Save & Lock Current Slot"), true, false});
+    g_buttons.push_back({{20, sy, 286, sy + sh}, ACT_SAVE, tr(L"保存当前方案", L"Save Current Slot"), true, false});
     const int sx0 = 296, sgap = 8, slot_w = 109;
     for (int s = 0; s < 3; ++s) {
         int x0 = sx0 + s * (slot_w + sgap);
@@ -3445,7 +3620,7 @@ void paint_studio(HWND hwnd, HDC hdc_out)
     SelectObject(hdc, g_f_title);
     SetTextColor(hdc, kColText);
     RECT title_rc{34, 10, kWinW - 242, 42};
-    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.3.1", L"Lucia 3D Face Sculptor  v1.3.1"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, tr(L"露西亚 3D 全点位捏脸系统  v1.4.0", L"Lucia 3D Face Sculptor  v1.4.0"), -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     fill_round_rect(hdc, {20, 114, kWinW - 20, 448}, 12, kColCard, kColBorder, 1);
 
@@ -3612,15 +3787,19 @@ void paint_studio(HWND hwnd, HDC hdc_out)
         if (g_lang_en)
             swprintf(sbuf, 256, L"! Slot %d has unsaved edits — click Save to keep, or close to revert", g_active_slot);
         else
-            swprintf(sbuf, 256, L"! 方案 %d 有未保存修改 — 点【保存】永久生效，直接关闭将自动还原", g_active_slot);
+            swprintf(sbuf, 256, L"! 方案 %d 有未保存修改 — 点【保存】生效，直接关闭将自动还原", g_active_slot);
         SetTextColor(hdc, RGB(245, 196, 92));
+    } else if (g_static_baked_mode.load(std::memory_order_relaxed) && !g_live_edit_active.load(std::memory_order_relaxed)) {
+        if (g_lang_en)
+            swprintf(sbuf, 256, L"● Ready  |  Slot %d", g_active_slot);
+        else
+            swprintf(sbuf, 256, L"● 已就绪  |  当前: 方案 %d", g_active_slot);
+        SetTextColor(hdc, RGB(118, 232, 168));
     } else if (head_cnt > 0) {
         if (g_lang_en)
-            swprintf(sbuf, 256, L"● Lucia Head Locked (%u verts)  |  Slot %d  |  GPU: %ls",
-                     verts, g_active_slot, gpu_refresh::g_ready ? L"Ready" : L"Pending");
+            swprintf(sbuf, 256, L"● Live Preview (%u verts)  |  Slot %d", verts, g_active_slot);
         else
-            swprintf(sbuf, 256, L"● 已锁定露西亚头部 (%u 顶点)  |  当前: 方案 %d  |  GPU 刷新: %ls",
-                     verts, g_active_slot, gpu_refresh::g_ready ? L"就绪" : L"等待");
+            swprintf(sbuf, 256, L"● 实时预览中 (%u 顶点)  |  当前: 方案 %d", verts, g_active_slot);
         SetTextColor(hdc, kColSubText);
     } else {
         swprintf(sbuf, 256, L"○ %ls", tr(L"等待露西亚加载 (进游戏后自动锁定)", L"Waiting for Lucia head mesh..."));
@@ -3737,8 +3916,13 @@ void update_slider_from_x(int row_idx, int mx)
             g_vals[SL_CUSTOM_MORPH] = 1.0f;
     }
     g_unsaved_changes = true;
-    if (id >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
-    else g_dirty.store(true, std::memory_order_relaxed);
+    if (id < SL_SKIN_TONE) {
+        activate_live_edit_mode(true, false);
+        g_dirty.store(true, std::memory_order_relaxed);
+    } else {
+        if (id == SL_EYE_HUE || id == SL_EYE_LIGHT) activate_live_edit_mode(false, true);
+        sync_appearance_targets_from_vals();
+    }
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -3749,6 +3933,7 @@ void reset_all_to_vanilla()
         std::memset(g_vals, 0, sizeof(g_vals));
     }
     g_unsaved_changes = true;
+    activate_live_edit_mode(true, true);
     g_dirty.store(true, std::memory_order_relaxed);
     sync_appearance_targets_from_vals(true);
     sync_custom_face_skin_for_sel(0);
@@ -3772,12 +3957,14 @@ void switch_slot(int slot)
     if (load_slot_from_ini(slot)) {
         g_committed_slot = slot;
         g_unsaved_changes = false;
+        activate_live_edit_mode(true, true);
+        g_rescan_req.store(true, std::memory_order_relaxed);
         wchar_t sbuf[16]{};
         swprintf(sbuf, 16, L"%d", slot);
         WritePrivateProfileStringW(L"General", L"ActiveSlot", sbuf, g_ini_path);
         rebuild_layout();
         wchar_t m[64]{};
-        swprintf(m, 64, tr(L"已切换至 方案 %d", L"Loaded Slot %d"), slot);
+        swprintf(m, 64, tr(L"已切换至 方案 %d（点保存生效）", L"Loaded Slot %d (click Save to apply)"), slot);
         set_toast(m);
     } else {
         g_active_slot = slot;
@@ -3835,6 +4022,7 @@ void handle_button(int act)
         if (load_slot_from_ini(g_active_slot)) {
             g_committed_slot = g_active_slot;
             g_unsaved_changes = false;
+            activate_live_edit_mode(true, true);
             wchar_t m[64]{};
             swprintf(m, 64, tr(L"已恢复 方案 %d 已保存的数值", L"Restored saved values of Slot %d"), g_active_slot);
             set_toast(m);
@@ -3861,11 +4049,11 @@ void handle_button(int act)
         g_committed_slot = g_active_slot;
         g_unsaved_changes = false;
         rebuild_layout();
-        wchar_t m[64]{};
-        swprintf(m, 64, tr(L"方案 %d 已保存并永久锁死！", L"Slot %d Saved & Locked!"), g_active_slot);
-        set_toast(m);
+        set_toast(g_lang_en ? L"Saved!" : L"保存成功！", false);
+        InvalidateRect(g_hwnd, nullptr, FALSE);
     } else if (act == ACT_RESCAN) {
         load_all_custom_face_morphs();
+        activate_live_edit_mode(true, true);
         {
             std::lock_guard<std::mutex> lock(g_state_mutex);
             for (auto& h : g_heads) bind_custom_morphs_to_head(h);
@@ -4297,8 +4485,13 @@ DWORD WINAPI ui_thread(LPVOID param)
                             g_vals[sid] = 0.f;
                         }
                         g_unsaved_changes = true;
-                        if (sid >= SL_SKIN_TONE) sync_appearance_targets_from_vals();
-                        else g_dirty.store(true, std::memory_order_relaxed);
+                        if (sid < SL_SKIN_TONE) {
+                            activate_live_edit_mode(true, false);
+                            g_dirty.store(true, std::memory_order_relaxed);
+                        } else {
+                            if (sid == SL_EYE_HUE || sid == SL_EYE_LIGHT) activate_live_edit_mode(false, true);
+                            sync_appearance_targets_from_vals();
+                        }
                         set_toast(tr(L"已归零当前滑条 (X)", L"Slider reset to 0 (X)"));
                     }
                 }
@@ -4317,7 +4510,7 @@ DWORD WINAPI worker_thread(LPVOID param)
 {
     HMODULE self = reinterpret_cast<HMODULE>(param);
     init_paths(self);
-    logf("LuciaFaceSculpt v1.3.1 all-in-one DLL started (3D face sculpt + live skin/eyes/12-brows + synced teeth + MirrorUnlock)");
+    logf("LuciaFaceSculpt v1.4.0 started (0ms All-LOD D3D12 Texture Channel + Event-Driven 3D Head Studio)");
 
     load_initial_ini();
     install_xinput_hooks();
@@ -4351,33 +4544,23 @@ DWORD WINAPI worker_thread(LPVOID param)
 
     Sleep(2000);
     uint64_t last_apply_ms = 0;
-    uint64_t last_check_ms = 0;
     uint64_t delayed_scan_at_ms = 0;
     for (;;) {
         const uint64_t now = GetTickCount64();
 
+        // Purely event-driven head scan (ZERO periodic polling!):
+        // Runs once when Lucia spawns (or reloads), or when the user edits sliders / switches .face / Slot.
         bool need_scan = g_rescan_req.exchange(false, std::memory_order_relaxed);
         if (g_ped_reloaded.exchange(false, std::memory_order_relaxed)) {
             std::lock_guard<std::mutex> lock(g_state_mutex);
             if (any_nonzero(g_vals)) {
                 need_scan = true;
-                // Also schedule one follow-up scan 750ms later in case Mirror/clone head vertex buffer
-                // finishes streaming slightly after sk_sort fires (zero ongoing overhead).
-                delayed_scan_at_ms = now + 750ull;
+                delayed_scan_at_ms = now + 1500ull;
             }
         }
         if (!need_scan && delayed_scan_at_ms != 0 && now >= delayed_scan_at_ms) {
             delayed_scan_at_ms = 0;
             need_scan = true;
-        }
-        if (!need_scan && (now - last_check_ms) >= 2000ull) {
-            last_check_ms = now;
-            std::lock_guard<std::mutex> lock(g_state_mutex);
-            g_heads.erase(std::remove_if(g_heads.begin(), g_heads.end(), [](const HeadMesh& h) {
-                return !head_still_valid(h);
-            }), g_heads.end());
-            if (g_heads.empty() && (now - g_last_scan_ms.load(std::memory_order_relaxed)) >= 4000ull)
-                need_scan = true;
         }
         if (need_scan) scan_lucia_heads();
 

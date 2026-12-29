@@ -29,8 +29,9 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
 - **Built-In Safehouse Mirror Salon & Makeup Unlock**
   - Unlocks all story-mode Barber hairstyles, hair colors, and full makeup looks directly inside the safehouse bathroom mirror—100% free with zero cash or BuckMe bank interaction.
   - Full **save/reload persistence**, **hat & outfit makeup retention**, and **strict Lucia/Jason isolation**.
-- **Zero FPS Overhead & Zero Shader Injection**
-  - Never injects or replaces any game shaders. Vertex smoothing (`< 0.5 ms`) runs only while dragging a slider, and D3D12 texture uploads run only on the exact moment you swap skin/eyes—zero idle polling and zero frame-rate impact during gameplay.
+- **Zero FPS Overhead, Zero Periodic Polling & Zero Shader Injection**
+  - Never injects or replaces any game shaders, and runs **zero background periodic scanning loops**.
+  - Pure event-driven 3D head (`LOD0–LOD3`) + dual-LOD teeth engine triggers once on Lucia spawn and on demand when sculpting (`< 0.5 ms`); the **0 ms All-LOD (`1024/512/256/128`) multi-instance D3D12 texture channel** keeps skins & eyes locked across zoom levels, Mirror, and Photo Mode with zero frame-rate impact and instant saving.
 - **Modern Bilingual Overlay + Full Gamepad Support**
   - Toggle anytime with **`F6`** (keyboard) or **`RB + D-Pad Down`** (Xbox/XInput controller), with one-click **`EN / 中文`** switch in the title bar.
   - Full 2D grid gamepad navigation with 4-layer input blocking (`XInput`, `XInputEx`, `RawInput HID`, and GTA VI `PAD::` natives)—while keeping the **Right Stick** free to rotate the camera.
@@ -95,12 +96,12 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
 Requires **MinGW-w64** (`x86_64-w64-mingw32-gcc` / `g++`, e.g. [w64devkit](https://github.com/skeeto/w64devkit)) and PowerShell. MinHook is vendored in `third_party/minhook/`.
 
 ```powershell
-.\build.ps1 -Version "v1.3.0"
+.\build.ps1 -Version "v1.4.0"
 ```
 
 Outputs:
 - `dist\LuciaFaceSculpt.dll`
-- `dist\LuciaFaceSculpt-v1.3.0.zip`
+- `dist\LuciaFaceSculpt-v1.4.0.zip`
 
 Pushing a Git tag matching `v*` automatically triggers `.github/workflows/build-release.yml` to build and publish a GitHub Release using `RELEASE_NOTES.md`.
 

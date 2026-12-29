@@ -1676,20 +1676,14 @@ void release_all_brow_cache_now()
     // Wardrobe outfit swaps, or cutscene clones ALWAYS resolve the exact saved eyebrow!
     pin_active_brow_hash_in_ram(g_applied_brow_style);
 
-    int released = 0;
-    uint64_t res[4]{};
+    // CRITICAL: Invalidate cached brow outfit snapshots (without calling kRvaReleaseOutfitColl
+    // in bulk, which can trigger a delayed streaming GC crash) so that if the player changes
+    // clothes or hairstyle later, switching eyebrows NEVER reverts them to an old outfit snapshot!
     for (int i = 0; i < kNumFemaleBrows; ++i) {
-        if (g_brow_cache[i].ready) {
-            if (g_brow_cache[i].coll)
-                call_native(kRvaReleaseOutfitColl, {g_brow_cache[i].coll}, res);
-            g_brow_cache[i] = BrowCacheEntry{};
-            ++released;
-        }
+        g_brow_cache[i].ready = false;
     }
     g_brow_cache_ready_cnt.store(0, std::memory_order_relaxed);
-    if (released > 0)
-        logf("[BrowStyle] Released %d cached eyebrow collection(s) on panel close (active #%d pinned in RAM)",
-             released, g_applied_brow_style);
+    logf("[BrowStyle] Pinned active eyebrow #%d in RAM & invalidated stale outfit snapshots", g_applied_brow_style);
 }
 
 bool start_brow_cache_load(int idx, uint64_t ped_lo, uint64_t ped_hi)
@@ -1802,12 +1796,13 @@ bool poll_lucia_brow_style()
         did_dress = apply_cached_brow_sync(want);
     }
 
-    // 3. Explicit [Save] commit -> pin active brow hash in RAM + persist to PERSCHAR ONCE (zero timer!)
+    // 3. Explicit [Save] commit -> pin active brow hash in RAM ONLY (NEVER overwrite PERSCHAR clothes/hair!)
     if (g_brow_commit_pending.load(std::memory_order_acquire) && want == g_applied_brow_style) {
         g_brow_commit_pending.store(false, std::memory_order_release);
-        pin_active_brow_hash_in_ram(g_applied_brow_style);
-        sync_perschar_from_player_ped("brow_save");
-        if (g_on_brow_swapped) g_on_brow_swapped();
+        if (current_player_char_hash() == kCharLucia) {
+            pin_active_brow_hash_in_ram(g_applied_brow_style);
+            if (g_on_brow_swapped) g_on_brow_swapped();
+        }
     }
 
     // 4. Panel closed -> once desired style is applied (e.g. reverted or kept), release all cached collections!
@@ -1827,6 +1822,14 @@ bool poll_lucia_brow_style()
         return did_dress;
 
     if (!g_collection_load || current_player_char_hash() != kCharLucia)
+        return did_dress;
+
+    // Wait 4.5s after Lucia first appears in-world before startup auto-apply so the game
+    // finishes dressing her saved clothes & hairstyle (never snapshot the initial boot outfit!).
+    static uint64_t s_first_lucia_ms = 0;
+    const uint64_t now_ms = GetTickCount64();
+    if (s_first_lucia_ms == 0) s_first_lucia_ms = now_ms;
+    if (!do_preload && (now_ms - s_first_lucia_ms) < 4500ull)
         return did_dress;
 
     int next_idx = -1;

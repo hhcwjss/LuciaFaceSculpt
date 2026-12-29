@@ -10,7 +10,7 @@
     Optional path to MinGW-w64 bin directory. Auto-detects PATH or local w64devkit if omitted.
 #>
 param(
-    [string]$Version = "v1.0.0",
+    [string]$Version = "v1.4.0",
     [string]$MinGwBin = ""
 )
 

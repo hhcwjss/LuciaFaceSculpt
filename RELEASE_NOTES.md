@@ -1,29 +1,28 @@
-## 🆕 v1.3.1 更新说明 / Release Notes
+## 🆕 v1.4.0 更新说明 / Release Notes
 
 ### 简体中文
-- **下面部/口周整体前后收放 + 口腔 3D 牙齿同步后移**：
-  - 自动锁定游戏显存中的露西亚 3D 牙齿与牙龈网格（`LOD0` 3,628 顶点 + `LOD1` 1,359 顶点），在调整 **`下面部/口周整体前后 (含牙齿)`** 与 **`嘴唇凸度微调 (含牙齿同步)`** 时同步平移口腔牙齿模型，彻底消除收嘴突时穿出牙齿的问题；同时去掉鼻翼挖孔，整块下面部平顺统一收放，鼻翼两侧绝不凹陷。
-- **鼻子精修全面升级（锥形隔离蒙版，绝不拉扯眼睛）**：
-  - 新增 **`鼻子整体前后 (平顺收放)`**、**`鼻子整体上下 (鼻位高低)`** 与 **`鼻梁弧度 (负微翘/正驼峰)`** 三项精细滑条，同时为缩短鼻尖加入中下段鼻梁平滑联动（不再顶出折角）。
-  - 采用上窄下宽的锥形鼻子蒙版 + 眼眶/内眼角零权重保护，只平滑微调鼻子本身，绝不牵连拉伸眼睛与眼角。
-- **修复镜子内打开面板时右摇杆被屏蔽**：
-  - 打开捏脸面板时，在保持所有按键、扳机与左摇杆 100% 防穿透拦截的前提下，放行右摇杆模拟轴，现在照镜子捏脸时也能随时用右摇杆自由转脸看正侧脸。
-- **修复退出镜子拉远镜头后皮肤偶发闪烁 / 跳回问题**：
-  - D3D12 热换肤引擎新增 **`512×512` 远景 LOD 贴图同步捕获与上传**（与 `1024×1024` 近景贴图同时更新），退出镜子、拉远镜头或跑图切换 LOD 时皮肤始终稳定锁定。
-- **精修内置 `lara_croft.face` & `ellie_tlou2.face` 鼻孔贴图对齐**：
-  - 以露西亚原版鼻孔 UV 为基准重新对齐鼻孔阴影，彻底消除仰视角度下鼻孔外缘的黑斑错位问题，并已同步更新 [`docs/custom-face-guide/`](docs/custom-face-guide/README.zh-CN.md) 制作教程。
+- **全 LOD（`1024` / `512` / `256` / `128`）零毫秒实时换肤通道（彻底根治拉远/转角/摄影模式闪皮）**：
+  - 重构 D3D12 贴图热替换通道为统一的多实例资源池（12 MB 独立上传缓冲），同时覆盖 **`1024×1024`、`512×512`、`256×256`、`128×128`** 全部 4 级 Mipmap 的漫反射（BC1）与法线（BC5）贴图，并同步兼容**角色本体、安全屋镜子、摄影模式克隆体**。
+  - **0 ms 即时匹配 + 自动重覆写**：GPU 写出 16 字节特征码后立刻匹配并写入目标表皮（实测 0~16 ms 完成），且对游戏流式重载复用的同一显存资源自动瞬时覆写，彻底消除拉远镜头、旋转视角、进出镜子或切换方案后多套脸皮来回闪烁的问题。
+  - **眼瞳外巩膜精准签名**：改用双眼球共通的外巩膜特征码捕获，彻底解决不同视角/存档下眼瞳漏捕的问题。
+  - 自动为内置 `vanilla_lucia.skin` 及 `face\` 目录下所有 `.face` 文件注册全 4 级 LOD 特征码；`.face` 文件格式与制作规范 **100% 保持兼容**（无需重新制作）。
+- **纯事件驱动全 4 级 LOD 3D 头部网格 + 牙齿同步（彻底移除后台定时轮询）**：
+  - 取消一切后台定时扫描循环，改为仅在**露西亚生成/重载时触发一次**（及用户拖动滑条、切换 `.face`、切槽位或手动重扫时按需执行），瞬间锁定并同步全 4 级头部网格（`LOD0`~`LOD3`）与双 LOD 牙齿，刚进游戏即 100% 完整还原所有捏脸点位，零后台开销。
+  - 无需外部烘焙工具、无需占用额外磁盘空间、无需重启游戏，点击保存 **0.001 秒即时完成**。
+- **修复服装与发型偶发回退为初始背心短裤的严重 Bug**：
+  - 为启动时的眉毛同步加入 4.5 秒安全等待窗口，确保游戏完整加载存档服装与发型后再同步眉毛，绝不在初始过渡帧提前快照覆盖玩家当前穿搭。
+  - 关闭面板时的眉毛缓存释放改为安全失效机制，彻底消除频繁切换眉毛后的偶发崩溃。
 
 ---
 
 ### English
-- **Unified Lower-Face / Mouth Retraction + Synchronized 3D Teeth Mesh Shift**:
-  - Automatically locates Lucia's 3D teeth & gums meshes in GPU memory (`LOD0` 3,628 verts + `LOD1` 1,359 verts) and translates them in lockstep with **`Lower Face + Teeth Depth`** and **`Lip Protrusion (Smooth)`**—completely eliminating teeth clipping while keeping the paranasal/cheek area smooth and dent-free.
-- **Upgraded Nose Sculpting (Tapered Eye-Safe Mask)**:
-  - Added **`Whole Nose Forward/Back`**, **`Whole Nose Height`**, and **`Nose Bridge Arch`** (smooth mid-dorsum hump/scoop control), plus smooth bridge follow-through when shortening the nose tip.
-  - Uses a tapered nose pyramid mask with strict inner-eye-corner zero-weight exclusion so eyes and eyelids never stretch.
-- **Fixed Right-Stick Camera Rotation in Mirror**:
-  - Allows the Right Stick analog axes through when deflected while keeping all buttons, triggers, and Left Stick 100% blocked from the Mirror menu behind the overlay.
-- **Multi-LOD (`1024×1024` + `512×512`) Live Skin Sync**:
-  - Captures and updates both close-up `1024×1024` and distance `512×512` Lucia face textures simultaneously via D3D12, eliminating skin flickering after exiting the Mirror.
-- **Pixel-Aligned Nostril Shading on Bundled `.face` Packs**:
-  - Re-aligned nostril shading on `lara_croft.face` and `ellie_tlou2.face` to Lucia's exact nostril cavity UV (removing dark outer-rim smudges) and documented the technique in [`docs/custom-face-guide/`](docs/custom-face-guide/README.md).
+- **0 ms All-LOD (`1024` / `512` / `256` / `128`) Multi-Instance D3D12 Skin Channel**:
+  - Replaced fixed texture slots with a unified multi-instance D3D12 target pool (12 MB upload buffer) covering **all 4 mip LODs (`1024×1024`, `512×512`, `256×256`, `128×128`)** for both BC1 Albedo and BC5 Normal maps across the player ped, Safehouse Mirror, and Photo Mode clones.
+  - **0 ms immediate probe matching + automatic re-apply**: matches the instant GPU readback lands (`0–16 ms`) and automatically re-applies whenever a reused GPU texture receives a fresh streaming upload—completely eliminating zoom, camera-angle, Mirror, and Photo Mode skin flickering.
+  - **Outer-sclera eyeball signature**: cleanly captures both eyeballs regardless of camera angle or save state.
+  - Automatically registers all 4 mip signatures for `vanilla_lucia.skin` and every `.face` pack in `face\`; **100% compatible with all existing `LFSM` v1/v2 `.face` files**.
+- **Pure Event-Driven All-LOD 3D Head & Teeth Engine (Zero Periodic Polling)**:
+  - Eliminated all background periodic scanning loops. Head (`LOD0–LOD3`) and dual-LOD teeth patching now triggers **once on Lucia spawn** and on demand when editing sliders, switching `.face` packs, or changing slots—applying every sculpt point immediately on load with zero idle overhead and instant saving (zero external baking or game restarts).
+- **Fixed Outfit & Hairstyle Resetting to Initial Tank-Top/Shorts**:
+  - Added a 4.5 s boot safety delay before startup eyebrow sync so the player's saved outfit and hairstyle finish loading first and are never overwritten by the initial boot ped state.
+  - Replaced bulk outfit-collection GC on panel close with safe cache invalidation, preventing crashes during rapid eyebrow switching.

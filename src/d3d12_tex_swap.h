@@ -17,6 +17,11 @@ void request_swap(const uint8_t* albedo_bc1, size_t albedo_len,
 void set_vanilla_fallback(const uint8_t* albedo_bc1, size_t albedo_len,
                           const uint8_t* normal_bc5, size_t normal_len);
 
+// Register mip-0..3 (1024/512/256/128) signatures for any custom .face skin so that even when
+// that .face is statically baked in ttdb_peds_*.ttpf, EVERY streamed mip LOD is recognized & swapped!
+void register_skin_signatures(const uint8_t* albedo_bc1, size_t albedo_len,
+                              const uint8_t* normal_bc5, size_t normal_len);
+
 // Load LFE2 512x512 BC7 live eye iris pack (`lucia_eyes.bin`):
 // Contains bit-exact clean vanilla sclera DDS + official 2K TLOU2 Ellie eye + Rockstar Ice Blue/Silver Grey
 // + 256x256 iris fiber/mask template for real-time 360-deg custom BC7 Mode 6 synthesis (<1 ms)!
@@ -27,6 +32,10 @@ bool load_eye_pack(const wchar_t* path);
 //            5..360 = full 360-degree live custom iris hue!
 //   light_delta: -0.50 .. +0.50 brightness / translucency adjustment (works on Ellie, Ice/Silver, and all 360-deg hues!)
 void set_eye_appearance(int hue_val, float light_delta);
+
+// Enable/disable passive capture-only mode (used in Pure Static mode: passively tracks
+// Lucia's GPU texture handles at ~0% overhead without performing any GPU uploads until Live Edit).
+void set_passive_capture_only(bool passive);
 
 bool is_albedo_captured();
 bool is_normal_captured();
