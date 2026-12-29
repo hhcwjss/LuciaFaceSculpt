@@ -10,6 +10,11 @@
 
 一款基于 **GTA VI VODKA / LMB (`larp-more-better`)** 打造的独立 3D 面部实时捏脸与外观精修模组（其他版本如无效可直接拿源码让 AI 调整偏移/签名）。支持在游戏内实时微调露西亚的 3D 头部网格、**免 `vicerpf` 单文件热切自定义 `*.face` 脸模与 2K 皮肤**、**360° 实时换瞳**、**全 12 款 3D 眉毛零延迟切换**，以及内置安全屋镜子全解锁——**不影响健身身材、100% 保留原版面部微表情与口型动画、不修改存档、零帧数损耗**。
 
+> **⚠️ 版本兼容性与注意事项（必读）**：
+> - 本模组现成发布的 `.dll` 仅适用于 **GTA VI Xbox Series `1.0.2.1`（VODKA / LMB / `vodka-continued`）**（PE 特征：`SizeOfImage = 184995840`、`TimeDateStamp = 0x6AF783D4`）。
+> - **不支持直接在 PS5 / Xbox 主机上运行**；若后续游戏更新版本号或推出原生 PC 版，主程序 EXE 中的函数与全局变量偏移会变化，需要重新逆向定位偏移后再编译（详见下方 [跨版本适配与 EXE 逆向移植指南](#%EF%B8%8F-从源码编译打包)）。
+> - **换肤 / 换瞳通道本身（`d3d12_tex_swap.cpp`）基于标准 DirectX 12 API，不含任何 EXE 硬编码偏移**；所有 `.face` 脸模文件也完全跨版本通用，无需重新制作。
+
 ---
 
 ## ✨ 核心特性
@@ -104,6 +109,24 @@
 - `dist\LuciaFaceSculpt-v1.4.0.zip`
 
 本项目已配置 GitHub Actions 自动编译发布流（`.github/workflows/build-release.yml`），更新 `RELEASE_NOTES.md` 并推送 `v*` 标签即可自动编译发布 Release。
+
+### 🔍 跨版本适配与 EXE 逆向移植注意事项
+如果你希望将本源码适配到**其他游戏版本号**或未来的 **PC 原生版本**，请重点核对以下两类模块：
+
+1. **无需修改（与 EXE 版本无关）**：
+   - `src/d3d12_tex_swap.cpp`：纯标准 D3D12 `CopyTextureRegion` / `ExecuteCommandLists` 拦截 + 显存贴图特征码匹配，**零 EXE 偏移依赖**。
+   - `assets/face/*.face`、`lucia_eyes.bin`、`vanilla_lucia.skin`：独立资产格式，跨版本通用。
+2. **需要逆向目标 EXE 更新偏移（硬编码 RVA）**：
+   - **镜像识别**（`src/lucia_face_sculpt.cpp` 顶部）：`kTargetTimestamp` 与 `find_game_image()` 中的 `SizeOfImage` 校验（更换 EXE 后必须先更新，否则 DLL 会报找不到目标进程镜像）。
+   - **捏脸、输入拦截与肤色/眉色表**（`src/lucia_face_sculpt.cpp` 顶部 `kRva*`）：
+     - `kRvaGetFrameCount`、`kRvaPad*`（手柄防透传拦截）
+     - `kRvaPlayerPed`、`kRvaPedPool`（玩家角色实体定位）
+     - `kRvaSk*` / `kRvaHc*`（全身肤色 LUT 与发丝/眉毛着色表）
+     - `kRvaFill0`、`kRvaWinA` / `kRvaWinSize` / `kRvaWinB`（GPU 顶点缓冲脏区刷新）
+     - 若新版本调整了露西亚头部/牙齿顶点数，还需核对 `kFmSigL0..L3`、`kLuciaNrm*` 与 `kTeethSigL0..L1`。
+   - **镜子解锁与 3D 眉毛热切**（`src/mirror_unlock.cpp` 顶部 `kRva*`）：
+     - 物品栏/解锁状态/套装应用/持久化角色（`PERSCHAR`）相关原生函数偏移。
+   - **移植建议**：使用 IDA Pro / Ghidra 对照 `1.0.2.1` 中上述偏移处的指令特征（AOB / 字符串交叉引用）在新版 EXE 中重新定位所有 `kRva*` 常量，或将对应函数列表连同新版反汇编交给 AI 辅助批量迁移后执行 `.\build.ps1` 重新编译即可。
 
 ---
 

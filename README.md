@@ -10,6 +10,11 @@
 
 A lightweight, **standalone real-time 3D face sculpting & appearance studio mod** built for **GTA VI VODKA / LMB (`larp-more-better`)**. Sculpt Lucia's 3D head mesh in real time, **hot-swap single-file `*.face` 3D morph + 2K skin packs with zero `vicerpf`**, **customize 360° live BC7 eye irises**, **switch all 12 female 3D eyebrows at 0 ms**, and unlock the safehouse Mirror salon—without affecting her body physique, micro-expressions, cutscenes, or save files.
 
+> **⚠️ Version Compatibility & Important Notes**:
+> - The prebuilt `.dll` targets **GTA VI Xbox Series `1.0.2.1` on VODKA / LMB / `vodka-continued`** (`SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`).
+> - **Not for native PS5 / Xbox consoles.** If the game updates to a new build or launches on PC, hardcoded EXE RVAs will shift and must be re-located before recompiling (see [Porting to Other Game Builds](#%EF%B8%8F-building-from-source) below).
+> - **The D3D12 skin/eye channel (`d3d12_tex_swap.cpp`) uses standard DirectX 12 APIs with zero EXE RVAs**, and all `*.face` packs are completely version-independent.
+
 ---
 
 ## ✨ Features
@@ -104,6 +109,24 @@ Outputs:
 - `dist\LuciaFaceSculpt-v1.4.0.zip`
 
 Pushing a Git tag matching `v*` automatically triggers `.github/workflows/build-release.yml` to build and publish a GitHub Release using `RELEASE_NOTES.md`.
+
+### 🔍 Porting to Other Game Builds (EXE Reverse-Engineering Notes)
+If you want to adapt this source code to a **different game build** or a future **native PC release**, check the following two layers:
+
+1. **Version-Independent (No Changes Needed)**:
+   - `src/d3d12_tex_swap.cpp`: Hooks standard DirectX 12 (`CopyTextureRegion` / `ExecuteCommandLists`) with GPU readback texture signatures — **zero hardcoded EXE RVAs**.
+   - `assets/face/*.face`, `lucia_eyes.bin`, `vanilla_lucia.skin`: Pure asset formats, reusable across builds.
+2. **Version-Dependent (Requires Updating EXE RVAs via Reverse Engineering)**:
+   - **Image Fingerprint** (top of `src/lucia_face_sculpt.cpp`): Update `kTargetTimestamp` and the `SizeOfImage` check in `find_game_image()` so the DLL attaches to the new executable.
+   - **Sculpting, Input Blocking & Color Tables** (top of `src/lucia_face_sculpt.cpp`, `kRva*`):
+     - `kRvaGetFrameCount`, `kRvaPad*` (gamepad input blocking)
+     - `kRvaPlayerPed`, `kRvaPedPool` (player ped discovery)
+     - `kRvaSk*` / `kRvaHc*` (whole-body skin LUT & strand hair/brow color ramps)
+     - `kRvaFill0`, `kRvaWinA` / `kRvaWinSize` / `kRvaWinB` (GPU vertex-buffer dirty-range flush)
+     - If vertex counts change in a future build, also verify `kFmSigL0..L3`, `kLuciaNrm*`, and `kTeethSigL0..L1`.
+   - **Mirror Unlock & 3D Eyebrow Swapping** (top of `src/mirror_unlock.cpp`, `kRva*`):
+     - Inventory, unlock-flag, outfit-application, and persistent-character (`PERSCHAR`) native RVAs.
+   - **Tip**: Use IDA Pro / Ghidra to match AOB patterns or string xrefs from `1.0.2.1` against the new EXE, update the `kRva*` constants at the top of both files, and re-run `.\build.ps1`.
 
 ---
 
