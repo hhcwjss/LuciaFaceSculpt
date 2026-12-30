@@ -1,11 +1,11 @@
-// LuciaFaceSculpt.dll v6 - Standalone Full 3D Face Sculpting Studio for VODKA (no VISE)
+// LuciaFaceSculpt.dll - Standalone Full 3D Face Sculpting Studio for GTA VI
 // - Toggle overlay: F6 (keyboard) or RB + D-Pad Down (Xbox/XInput gamepad).
 // - Blocks gamepad buttons/D-pad/left-stick from leaking into the game while overlay is open
 //   (via MinHook on XInputGetState; keeps right stick free so you can rotate camera!).
 // - Full 2D grid gamepad navigation across the entire UI (Language, Presets, Tabs, Sliders, Slots, Save/Rescan):
 //   * Up/Down moves between rows; Left/Right moves between buttons (or adjusts slider when on a slider row).
 //   * A confirms the focused button; X resets the focused slider to 0; LB/RB quick-switches tabs.
-// Target: GTA VI Xbox Series build 1.0.2.1 (SizeOfImage = 184995840, TimeDateStamp = 0x6AF783D4)
+// Target: GTA VI build 1.0.2.1 (SizeOfImage = 184995840, TimeDateStamp = 0x6AF783D4)
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -1332,7 +1332,7 @@ uintptr_t find_game_image()
     return 0;
 }
 
-// ---- VODKA / Larp GPU Vertex Refresh -----------------------------------------------------------
+// ---- Host GPU Vertex Refresh -------------------------------------------------------------------
 
 namespace gpu_refresh {
 
@@ -1360,7 +1360,7 @@ static constexpr uint16_t kVertexCopy[] = {
     0xE0, 0xE8, any, any, any, any, 0x90, 0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x40, 0x5F, 0x5E,
     0x5D, 0xC3
 };
-// LarpMoreBetter (LMB 0.7.0) vertex_copy callback variant (call rel32 at +0x80 -> rel at +0x81)
+// Alternate host vertex_copy callback variant (call rel32 at +0x80 -> rel at +0x81)
 static constexpr uint16_t kVertexCopyLmb[] = {
     0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8D, 0x6C, 0x24, 0x40, 0x48, 0xC7, 0x45, 0xF8,
     0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xCF, 0x48, 0x8B, 0x05, any, any, any, any, 0xFF, 0xD0,
@@ -1540,7 +1540,7 @@ bool init_direct()
         }
     }
 
-    // Universal auto-discovery fallback: works across ANY future VODKA / LMB / LARP / Zen5 build
+    // Universal auto-discovery fallback: works across future host runner builds
     // without hardcoding compiler-specific prologues!
     if (!filled) {
         if (!in_host_module(hook, sizeof(v), true) || !safe_read(hook, v, sizeof(v)))
@@ -2427,7 +2427,7 @@ std::vector<HeadMesh>  g_heads;
 std::vector<TeethMesh> g_teeth;
 
 // Permanent per-LOD first-capture vanilla baselines (LOD0=8983, LOD1=2958, LOD2=1680)!
-// Prevents double/triple-application when vodka-continued / RAGE copies or relocates
+// Prevents double/triple-application when the runtime / RAGE copies or relocates
 // an ALREADY-MODIFIED vertex buffer to a new GPU address (e.g., after sleeping or character swap).
 struct VanillaHeadBaseline {
     uint32_t n = 0;
@@ -4527,7 +4527,7 @@ DWORD WINAPI worker_thread(LPVOID param)
         logf("ERROR: GTA VI 1.0.2.1 executable image not found");
         return 0;
     }
-    logf("Found game_scarlett_master.exe at 0x%016llX", static_cast<unsigned long long>(g_game_base));
+    logf("Found target game image at 0x%016llX", static_cast<unsigned long long>(g_game_base));
     Sleep(400);
     install_pad_native_hooks(g_game_base);
     mirror_unlock::init(

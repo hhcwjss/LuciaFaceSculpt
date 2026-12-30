@@ -13,7 +13,7 @@
 //      - After dressing player_ped, persists to BOTH active_outfit AND kAppearanceOutfit (0x3DB5F65A) +
 //        PERSCHAR::_UPDATE_PERSCHAR_FROM_PED (and re-syncs once after Mirror exit) so hairstyles, hair colors,
 //        and makeup survive Hat/Outfit swaps AND Save/Reload!
-// Target: GTA VI Xbox Series build 1.0.2.1 (SizeOfImage = 184995840, TimeDateStamp = 0x6AF783D4)
+// Target: GTA VI build 1.0.2.1 (SizeOfImage = 184995840, TimeDateStamp = 0x6AF783D4)
 
 #include "mirror_unlock.hpp"
 
@@ -1431,7 +1431,7 @@ bool hook_one(uintptr_t base, uint32_t rva, const char* name, void* detour, void
     // (kept empty hook end)
 }
 
-// ---- Live 3D Eyebrow Style Switcher for ALL 12 Female Eyebrows in GTA VI (zero vicerpf!) -------
+// ---- Live 3D Eyebrow Style Switcher for ALL 12 Female Eyebrows in GTA VI -----------------------
 
 struct FemaleBrowDef {
     const char* name;
@@ -1495,8 +1495,8 @@ DWORD WINAPI brow_ram_scan_thread(LPVOID)
     constexpr size_t kChunk = 4u * 1024u * 1024u;
     std::vector<uint8_t> buf(kChunk + 32u);
 
-    // Xbox Series X CPU game heap lives in low virtual memory (0x0000000040000000 .. 0x0000000600000000).
-    // Never scan high GPU/D3D12/VODKA host memory (>= 0x0000000800000000), which avoids freezes & page faults!
+    // CPU game heap lives in low virtual memory (0x0000000040000000 .. 0x0000000600000000).
+    // Never scan high GPU/D3D12/host memory (>= 0x0000000800000000), which avoids freezes & page faults!
     MEMORY_BASIC_INFORMATION mbi{};
     uintptr_t cur = 0x0000000040000000ull;
     const uintptr_t max_addr = 0x0000000600000000ull;

@@ -8,11 +8,11 @@
   <img src="docs/preview.png" alt="露西亚 3D 全点位捏脸系统界面预览" width="560" />
 </p>
 
-一款基于 **GTA VI VODKA / LMB (`larp-more-better`)** 打造的独立 3D 面部实时捏脸与外观精修模组（其他版本如无效可直接拿源码让 AI 调整偏移/签名）。支持在游戏内实时微调露西亚的 3D 头部网格、**免 `vicerpf` 单文件热切自定义 `*.face` 脸模与 2K 皮肤**、**360° 实时换瞳**、**全 12 款 3D 眉毛零延迟切换**，以及内置安全屋镜子全解锁——**不影响健身身材、100% 保留原版面部微表情与口型动画、不修改存档、零帧数损耗**。
+一款面向 **GTA VI** 的独立 3D 面部实时捏脸与外观精修模组（其他版本如无效可直接拿源码让 AI 调整偏移/签名）。支持在游戏内实时微调露西亚的 3D 头部网格、**免解包单文件热切自定义 `*.face` 脸模与 2K 皮肤**、**360° 实时换瞳**、**全 12 款 3D 眉毛零延迟切换**，以及内置安全屋镜子全解锁——**不影响健身身材、100% 保留原版面部微表情与口型动画、不修改存档、零帧数损耗**。
 
 > **⚠️ 版本兼容性与注意事项（必读）**：
-> - 本模组现成发布的 `.dll` 仅适用于 **GTA VI Xbox Series `1.0.2.1`（VODKA / LMB / `vodka-continued`）**（PE 特征：`SizeOfImage = 184995840`、`TimeDateStamp = 0x6AF783D4`）。
-> - **不支持直接在 PS5 / Xbox 主机上运行**；若后续游戏更新版本号或推出原生 PC 版，主程序 EXE 中的函数与全局变量偏移会变化，需要重新逆向定位偏移后再编译（详见下方 [跨版本适配与 EXE 逆向移植指南](#%EF%B8%8F-从源码编译打包)）。
+> - 本模组现成发布的 `.dll` 仅适用于 **GTA VI `1.0.2.1` 版本**（PE 特征：`SizeOfImage = 184995840`、`TimeDateStamp = 0x6AF783D4`）。
+> - **不支持直接在主机硬件上运行**；若后续游戏更新版本号或更换运行环境，主程序 EXE 中的函数与全局变量偏移会变化，需要重新逆向定位偏移后再编译（详见下方 [跨版本适配与 EXE 逆向移植指南](#%EF%B8%8F-从源码编译打包)）。
 > - **换肤 / 换瞳通道本身（`d3d12_tex_swap.cpp`）基于标准 DirectX 12 API，不含任何 EXE 硬编码偏移**；所有 `.face` 脸模文件也完全跨版本通用，无需重新制作。
 
 ---
@@ -44,13 +44,13 @@
 
 ---
 
-## 📦 安装方法（全免 `vicerpf`，解压即用）
+## 📦 安装方法（全免解包，解压即用）
 
 1. 前往 [Releases](../../releases) 下载最新版的 **`LuciaFaceSculpt-v*.zip`**。
 2. 将压缩包内的 **`LuciaFaceSculpt.dll`** 和 **`LuciaFaceSculpt\`** 文件夹直接解压到你的 `mods` 目录：
    ```text
-   <VODKA 或 LMB 目录>\mods\
-   ├── LuciaFaceSculpt.dll              # 核心模组（VODKA/LMB 需直接放在 mods 根目录）
+   <Mod 加载器目录>\mods\
+   ├── LuciaFaceSculpt.dll              # 核心模组（需直接放在 mods 根目录）
    └── LuciaFaceSculpt\                 # 统一资源与配置目录
        ├── lucia_eyes.bin               # 纯净眼白 + 360° 实时眼瞳包
        ├── vanilla_lucia.skin           # 露西亚原版皮肤一键还原包
@@ -68,7 +68,7 @@
 > **自定义扩展 / 自己制作新角色脸模**：将任意兼容的 `LFSM` v1/v2 `.face` 文件放入 **`mods\LuciaFaceSculpt\face\`** 目录，都会自动出现在顶部下拉框中（同时也兼容旧版直接放在 `mods\` 根目录的文件）。
 > 想把你喜欢的其它角色做成 `.face` 脸模（含 3D 脸型点位 + 2K 皮肤烘焙）？详见 **[📖 自定义 `*.face` 制作完整教程（含小白可直接复制给 AI 自动生成的提示词模板）](docs/custom-face-guide/README.zh-CN.md)**。
 
-> **实测版本**：基于 GTA VI VODKA / LMB（`1.0.2.1`）开发测试；其他游戏或模拟器版本如果无效，可以直接拿本仓库源码让 AI 调整偏移/签名后重新编译。
+> **实测版本**：基于 GTA VI（`1.0.2.1`）开发测试；其他游戏版本如果无效，可以直接拿本仓库源码让 AI 调整偏移/签名后重新编译。
 
 ---
 
@@ -132,7 +132,7 @@
 
 ## 🙏 致谢
 
-- **[Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor)**（GPL-3.0）—— 感谢其对 GTA VI 1.0.2.1 LOD0 头部网格内存结构（`0x4042` 顶点流编码）、全身肤色 LUT、发丝着色表与 VODKA 显存顶点刷新机制的开源研究。
+- **[Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor)**（GPL-3.0）—— 感谢其对 GTA VI 1.0.2.1 LOD0 头部网格内存结构（`0x4042` 顶点流编码）、全身肤色 LUT、发丝着色表与显存顶点刷新机制的开源研究。
 - **[TsudaKageyu/minhook](https://github.com/TsudaKageyu/minhook)**（BSD-2-Clause）—— 轻量级 x86/x64 API Hook 库。
 - **MDUtsho (Sketchfab)** —— 内置 `lara_croft.face` 中的 3D 脸型与 2K 烘焙表皮贴图衍生自其 Sketchfab 作品 *"Lara croft"*（**CC Attribution / CC-BY 4.0**）。
 

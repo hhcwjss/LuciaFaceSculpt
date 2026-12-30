@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build and package LuciaFaceSculpt.dll (standalone VODKA mod for GTA VI 1.0.2.1).
+    Build and package LuciaFaceSculpt.dll (standalone mod for GTA VI 1.0.2.1).
 .DESCRIPTION
     Compiles vendored MinHook + src/lucia_face_sculpt.cpp using MinGW-w64 (x86_64-w64-mingw32-g++/gcc),
     strips symbols, and creates a release archive in dist/.

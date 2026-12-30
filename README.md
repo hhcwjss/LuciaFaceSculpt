@@ -8,11 +8,11 @@
   <img src="docs/preview.png" alt="Lucia 3D Face Sculptor UI" width="560" />
 </p>
 
-A lightweight, **standalone real-time 3D face sculpting & appearance studio mod** built for **GTA VI VODKA / LMB (`larp-more-better`)**. Sculpt Lucia's 3D head mesh in real time, **hot-swap single-file `*.face` 3D morph + 2K skin packs with zero `vicerpf`**, **customize 360° live BC7 eye irises**, **switch all 12 female 3D eyebrows at 0 ms**, and unlock the safehouse Mirror salon—without affecting her body physique, micro-expressions, cutscenes, or save files.
+A lightweight, **standalone real-time 3D face sculpting & appearance studio mod** for **GTA VI**. Sculpt Lucia's 3D head mesh in real time, **hot-swap single-file `*.face` 3D morph + 2K skin packs with zero archive patching**, **customize 360° live BC7 eye irises**, **switch all 12 female 3D eyebrows at 0 ms**, and unlock the safehouse Mirror salon—without affecting her body physique, micro-expressions, cutscenes, or save files.
 
 > **⚠️ Version Compatibility & Important Notes**:
-> - The prebuilt `.dll` targets **GTA VI Xbox Series `1.0.2.1` on VODKA / LMB / `vodka-continued`** (`SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`).
-> - **Not for native PS5 / Xbox consoles.** If the game updates to a new build or launches on PC, hardcoded EXE RVAs will shift and must be re-located before recompiling (see [Porting to Other Game Builds](#%EF%B8%8F-building-from-source) below).
+> - The prebuilt `.dll` targets **GTA VI build `1.0.2.1`** (`SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`).
+> - **Not for console hardware.** If the game updates to a different build, hardcoded EXE RVAs will shift and must be re-located before recompiling (see [Porting to Other Game Builds](#%EF%B8%8F-building-from-source) below).
 > - **The D3D12 skin/eye channel (`d3d12_tex_swap.cpp`) uses standard DirectX 12 APIs with zero EXE RVAs**, and all `*.face` packs are completely version-independent.
 
 ---
@@ -44,12 +44,12 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
 
 ---
 
-## 📦 Installation (Zero `vicerpf` — Extract & Play)
+## 📦 Installation (Zero Archive Patching — Extract & Play)
 
 1. Download the latest **`LuciaFaceSculpt-v*.zip`** from [Releases](../../releases).
 2. Extract **`LuciaFaceSculpt.dll`** and the **`LuciaFaceSculpt\`** folder directly into your `mods` folder:
    ```text
-   <VODKA or LMB folder>\mods\
+   <Mod Loader folder>\mods\
    ├── LuciaFaceSculpt.dll              # Core mod DLL (loaded from mods\ root)
    └── LuciaFaceSculpt\                 # Unified assets, config & logs folder
        ├── lucia_eyes.bin               # Clean sclera + 360° live BC7 eye pack
@@ -68,7 +68,7 @@ A lightweight, **standalone real-time 3D face sculpting & appearance studio mod*
 > **Custom `*.face` Support & Creation Guide**: Drop any compatible `LFSM` v1/v2 `.face` file into **`mods\LuciaFaceSculpt\face\`** and it will automatically appear in the dropdown (legacy files in `mods\` root are still detected automatically).
 > Want to turn any 3D character model into your own `.face` pack (3D head morph + 2K baked skin)? See the **[📖 Custom `*.face` Creation Guide (with binary spec, UV baking tips & copy-paste AI prompt)](docs/custom-face-guide/README.md)**.
 
-> **Tested Build**: GTA VI VODKA / LMB (`1.0.2.1`, `SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`). Other versions can easily be adapted using the included open-source code.
+> **Tested Build**: GTA VI (`1.0.2.1`, `SizeOfImage = 184995840`, `TimeDateStamp = 0x6AF783D4`). Other versions can easily be adapted using the included open-source code.
 
 ---
 
@@ -132,7 +132,7 @@ If you want to adapt this source code to a **different game build** or a future 
 
 ## 🙏 Credits & Acknowledgments
 
-- **[Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor)** (GPL-3.0) — Research and documentation of GTA VI 1.0.2.1's LOD0 head mesh layout (`0x4042` vertex stream), whole-body skin LUT presets, strand hair color tables, and VODKA GPU vertex-range refresh mechanism.
+- **[Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor)** (GPL-3.0) — Research and documentation of GTA VI 1.0.2.1's LOD0 head mesh layout (`0x4042` vertex stream), whole-body skin LUT presets, strand hair color tables, and GPU vertex-range refresh mechanism.
 - **[TsudaKageyu/minhook](https://github.com/TsudaKageyu/minhook)** (BSD-2-Clause) — Minimalistic x86/x64 API hooking library.
 - **MDUtsho (Sketchfab)** — The bundled `lara_croft.face` 3D morph and 2K-baked skin textures are derived from *"Lara croft"* on Sketchfab under **CC Attribution (CC-BY 4.0)**.
 

@@ -13,7 +13,7 @@ void init(void (*log_fn)(const char*, ...), void (*on_skin_swapped_cb)());
 void request_swap(const uint8_t* albedo_bc1, size_t albedo_len,
                   const uint8_t* normal_bc5, size_t normal_len);
 
-// Optional: register known-good vanilla Lucia BC1/BC5 payloads (used if game launched with a vicerpf skin mod).
+// Optional: register known-good vanilla Lucia BC1/BC5 payloads for instant vanilla skin restore.
 void set_vanilla_fallback(const uint8_t* albedo_bc1, size_t albedo_len,
                           const uint8_t* normal_bc5, size_t normal_len);
 

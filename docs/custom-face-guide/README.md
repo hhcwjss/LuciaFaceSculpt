@@ -4,7 +4,7 @@
   <b>English</b> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-This guide explains how to convert **any external 3D character head model** (`.glb`, `.fbx`, `.blend`, `.obj`, etc.) into a single-file **`*.face` (`LFSM` v2)** pack for `LuciaFaceSculpt`—**zero `vicerpf` required**, instant live GPU hot-swapping from the in-game dropdown, and **100% preservation of Lucia's native micro-expressions, lip-sync, cutscenes, and Mirror makeup**.
+This guide explains how to convert **any external 3D character head model** (`.glb`, `.fbx`, `.blend`, `.obj`, etc.) into a single-file **`*.face` (`LFSM` v2)** pack for `LuciaFaceSculpt`—**zero archive patching required**, instant live GPU hot-swapping from the in-game dropdown, and **100% preservation of Lucia's native micro-expressions, lip-sync, cutscenes, and Mirror makeup**.
 
 > **New to Blender or Python?** Jump straight to the [🤖 Copy-Paste AI Prompt Template](#-copy-paste-ai-prompt-template) at the bottom and let an AI coding assistant build the `.face` file for you automatically.
 
